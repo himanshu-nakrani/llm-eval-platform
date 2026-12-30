@@ -1,0 +1,84 @@
+name: LLM Evaluation Gate
+description: Submit an evaluation, publish a payload-free PR summary, and enforce the release decision
+inputs:
+  evaluation:
+    description: Path to the evaluation request JSON file
+    required: true
+  api-url:
+    description: Evaluation server URL, with or without /v1
+    required: true
+  api-key:
+    description: Evaluation API key (masked and passed through the environment)
+    required: true
+  timeout:
+    description: Overall submit-and-poll timeout in seconds
+    required: false
+    default: "900"
+  review-exit-code:
+    description: Exit code for needs_review (1 or 2)
+    required: false
+    default: "2"
+  poll-interval:
+    description: Initial polling delay in seconds
+    required: false
+    default: "2"
+  max-poll-interval:
+    description: Maximum polling delay in seconds
+    required: false
+    default: "30"
+  request-timeout:
+    description: Timeout for each HTTP request in seconds
+    required: false
+    default: "30"
+  report-url:
+    description: Optional report URL template; {run_id} is replaced or the run ID is appended
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Mask evaluation API key
+      shell: bash
+      env:
+        LLM_EVAL_API_KEY: ${{ inputs.api-key }}
+      run: |
+        if [[ -n "${LLM_EVAL_API_KEY}" ]]; then
+          echo "::add-mask::${LLM_EVAL_API_KEY}"
+        fi
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+
+    - name: Install evaluation CI client
+      shell: bash
+      run: |
+        python3 -m pip install --disable-pip-version-check --no-input "${{ github.action_path }}/../../../cli"
+
+    - name: Run evaluation gate
+      shell: bash
+      env:
+        LLM_EVAL_API_KEY: ${{ inputs.api-key }}
+        LLM_EVAL_API_URL: ${{ inputs.api-url }}
+        EVALUATION_JSON: ${{ inputs.evaluation }}
+        EVALUATION_TIMEOUT: ${{ inputs.timeout }}
+        EVALUATION_REVIEW_EXIT_CODE: ${{ inputs.review-exit-code }}
+        EVALUATION_POLL_INTERVAL: ${{ inputs.poll-interval }}
+        EVALUATION_MAX_POLL_INTERVAL: ${{ inputs.max-poll-interval }}
+        EVALUATION_REQUEST_TIMEOUT: ${{ inputs.request-timeout }}
+        EVALUATION_REPORT_URL: ${{ inputs.report-url }}
+      run: |
+        args=(
+          --request-timeout "${EVALUATION_REQUEST_TIMEOUT}"
+          run "${EVALUATION_JSON}"
+          --timeout "${EVALUATION_TIMEOUT}"
+          --review-exit-code "${EVALUATION_REVIEW_EXIT_CODE}"
+          --poll-interval "${EVALUATION_POLL_INTERVAL}"
+          --max-poll-interval "${EVALUATION_MAX_POLL_INTERVAL}"
+        )
+        if [[ -n "${EVALUATION_REPORT_URL}" ]]; then
+          args+=(--report-url "${EVALUATION_REPORT_URL}")
+        fi
+        python3 -m llm_eval_ci "${args[@]}"
