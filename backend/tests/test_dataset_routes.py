@@ -16,7 +16,6 @@ from sqlalchemy.orm import Session
 from app.auth import authenticate_api_key
 from app.config import Settings
 from app.database import create_db_engine, get_db
-from app.dataset_routes import router
 from app.main import create_app
 from app.models import (
     Base,
@@ -72,7 +71,6 @@ def route_env(engine: Engine, settings: Settings) -> Iterator[RouteEnv]:
         },
     )
     application = create_app(route_settings)
-    application.include_router(router)
 
     def override_db() -> Iterator[Session]:
         with Session(engine, expire_on_commit=False) as session:

@@ -13,7 +13,7 @@ from app.config import Settings
 from app.database import create_db_engine, get_db
 from app.main import create_app
 from app.models import Base, Fixture, IdempotencyRecord, Span, Trace
-from app.trace_routes import FixedWindowRateLimiter, router
+from app.trace_routes import FixedWindowRateLimiter
 
 TENANTS = ("tenant-a", "tenant-b")
 
@@ -75,7 +75,6 @@ def trace_settings(settings: Settings) -> Settings:
 @pytest.fixture
 def trace_env(engine, trace_settings: Settings):
     application = create_app(trace_settings)
-    application.include_router(router)
 
     def override_get_db():
         with Session(engine, expire_on_commit=False) as session:

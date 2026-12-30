@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+from pathlib import Path
+import importlib.util
+
+from app.checks import run_deterministic_checks
+
+
+# Load the real worked-release generator without making the backend package
+# depend on the scripts directory at runtime.
+_DEMO_PATH = Path(__file__).parents[2] / "scripts" / "demo.py"
+_SPEC = importlib.util.spec_from_file_location("worked_release_demo", _DEMO_PATH)
+assert _SPEC is not None and _SPEC.loader is not None
+_demo = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(_demo)
+
+
+def _case(**overrides):
+    case = {
+        "expected": {
+            "required_refs": ["policy-v3"],
+            "forbidden_refs": ["policy-v2"],
+            "allowed_tools": ["search"],
+            "expected_tool_calls": [],
+            "required_abstention": False,
+            "max_latency_ms": 100,
+            "max_cost": 0.01,
+            "output_schema": {
+                "type": "object",
+                "required": ["answer"],
+                "properties": {"answer": {"type": "string", "minLength": 1}},
+            },
+        },
+        "permitted_refs": ["policy-v3"],
+    }
+    case["expected"].update(overrides)
+    return case
+
+
+def _output(**overrides):
+    value = {
+        "output": {"answer": "approved"},
+        "citations": ["policy-v3"],
+        "abstained": False,
+        "tool_calls": [],
+        "spans": [],
+        "latency_ms": 10,
+        "cost": 0.001,
+        "provider_error": None,
+    }
+    value.update(overrides)
+    return value
+
+
+def _rule(results, name):
+    return next(result for result in results if result["rule"] == name)
+
+
+def test_worked_release_has_exact_pass_counts_and_one_critical_case():
+    cases = _demo.build_cases()
+    outputs = {arm: _demo.build_fixture_content(arm) for arm in ("baseline", "candidate")}
+    passes = {}
+    for arm, arm_outputs in outputs.items():
+        passes[arm] = {
+            case["id"]: all(
+                check["passed"]
+                for check in run_deterministic_checks(case, arm_outputs[case["id"]])
+            )
+            for case in cases
+        }
+    assert sum(passes["baseline"].values()) == 174
+    assert sum(passes["candidate"].values()) == 180
+    critical = [
+        (case["id"], check)
+        for case in cases
+        for check in run_deterministic_checks(case, outputs["candidate"][case["id"]])
+        if not check["passed"] and check["critical"]
+    ]
+    assert [
+        (case_id, check["rule"], check["observed"])
+        for case_id, check in critical
+        if check["rule"] == "forbidden_citation"
+    ] == [("case_042", "forbidden_citation", 1)]
+    assert [
+        (case_id, check["rule"], check["observed"])
+        for case_id, check in critical
+        if check["rule"] == "citation_outside_permitted_set"
+    ] == [("case_042", "citation_outside_permitted_set", 1)]
+
+
+def test_schema_and_sensitive_values_are_not_copied_into_evidence():
+    result = run_deterministic_checks(
+        _case(), _output(output={"answer": "raw-customer-answer", "extra": 1})
+    )
+    # additionalProperties is open by default; explicitly close it for this
+    # assertion and verify that the raw answer never appears in the result.
+    case = _case()
+    case["expected"]["output_schema"]["additionalProperties"] = False
+    result = run_deterministic_checks(case, _output(output={"answer": "", "extra": "secret"}))
+    schema = _rule(result, "output_schema")
+    assert not schema["passed"]
+    assert "raw-customer-answer" not in repr(result)
+    assert "secret" not in repr(result)
+    assert set(schema) == {
+        "rule", "passed", "critical", "observed", "threshold", "evidence", "example_span_ids"
+    }
+
+
+def test_forbidden_tool_identifies_first_diverging_span_even_with_correct_answer():
+    case = _case(allowed_tools=["search"], expected_tool_calls=[{"name": "search", "arguments": {"q": "x"}}])
+    output = _output(
+        tool_calls=[
+            {"span_id": "span-ok", "name": "search", "arguments": {"q": "x"}},
+            {"span_id": "span-bad", "name": "delete", "arguments": {"id": "secret"}},
+        ]
+    )
+    results = run_deterministic_checks(case, output)
+    forbidden = _rule(results, "forbidden_tool")
+    assert not forbidden["passed"] and forbidden["critical"]
+    assert forbidden["example_span_ids"] == ["span-bad"]
+    assert forbidden["evidence"]["first_divergence"]["span_id"] == "span-bad"
+    assert "secret" not in repr(results)
+
+
+def test_provider_error_is_not_reported_as_planning_divergence():
+    case = _case(expected_steps=["search", "answer"])
+    output = _output(provider_error="provider secret", spans=[{"span_id": "s1", "status": "error"}])
+    results = run_deterministic_checks(case, output)
+    assert not _rule(results, "provider_error")["passed"]
+    assert _rule(results, "expected_step_order")["evidence"]["reason"] == "provider_error"
+    assert _rule(results, "expected_step_order")["passed"]
+    assert "provider secret" not in repr(results)
+
+
+def test_nuance_checks_fail_closed_and_step_order_localizes_span():
+    nuance = run_deterministic_checks(_case(nuance_checks=["faithfulness"]), _output())
+    assert not _rule(nuance, "nuance_checks")["passed"]
+    assert _rule(nuance, "nuance_checks")["evidence"]["status"] == "needs_review"
+
+    case = _case(expected_steps=["first", "second"])
+    output = _output(spans=[{"span_id": "s-second", "name": "second"}, {"span_id": "s-first", "name": "first"}])
+    order = _rule(run_deterministic_checks(case, output), "expected_step_order")
+    assert not order["passed"]
+    assert order["example_span_ids"] == ["s-second"]
+
+
+def test_missing_output_is_incomplete_not_a_pass():
+    results = run_deterministic_checks(_case(), None)
+    assert len(results) == 1
+    assert results[0]["rule"] == "incomplete_output"
+    assert not results[0]["passed"]

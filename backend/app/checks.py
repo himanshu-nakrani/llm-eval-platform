@@ -1,0 +1,706 @@
+"""Deterministic, side-effect-free checks for evaluation arm outputs.
+
+The checks in this module deliberately return small, JSON-safe records.  In
+particular, evidence contains identifiers and counts, never case inputs,
+answers, tool arguments, provider response bodies, or credentials.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+import math
+from typing import Any
+
+
+CRITICAL_RULES = frozenset(
+    {
+        "forbidden_citation",
+        "citation_outside_permitted_set",
+        "forbidden_tool",
+        "missing_mandatory_case",
+        "incomplete_mandatory_eval",
+    }
+)
+
+_MISSING = object()
+
+
+def _get(value: Any, key: str, default: Any = None) -> Any:
+    if isinstance(value, Mapping):
+        return value.get(key, default)
+    return getattr(value, key, default)
+
+
+def _as_mapping(value: Any) -> Mapping[str, Any]:
+    if isinstance(value, Mapping):
+        return value
+    if hasattr(value, "model_dump"):
+        return value.model_dump(mode="json")
+    if hasattr(value, "__dict__"):
+        return {
+            key: item
+            for key, item in vars(value).items()
+            if not key.startswith("_")
+        }
+    return {}
+
+
+def _result(
+    rule: str,
+    passed: bool,
+    *,
+    critical: bool = False,
+    observed: Any = 0,
+    threshold: Any = 0,
+    evidence: Mapping[str, Any] | None = None,
+    example_span_ids: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Build the one public shape shared by all deterministic checks."""
+
+    return {
+        "rule": rule,
+        "passed": bool(passed),
+        "critical": bool(critical or rule in CRITICAL_RULES),
+        "observed": observed,
+        "threshold": threshold,
+        "evidence": dict(evidence or {}),
+        "example_span_ids": list(dict.fromkeys(str(v) for v in (example_span_ids or []) if v)),
+    }
+
+
+def _case_parts(case: Any, expected: Any = None, permitted_refs: Any = None) -> tuple[Mapping[str, Any], list[str]]:
+    case_map = _as_mapping(case)
+    expected_value = expected if expected is not None else _get(case, "expected", case_map.get("expected", {}))
+    expected_map = _as_mapping(expected_value)
+    refs = permitted_refs if permitted_refs is not None else _get(case, "permitted_refs", case_map.get("permitted_refs", []))
+    if refs is None:
+        refs = []
+    return expected_map, [str(ref) for ref in refs]
+
+
+def _output_parts(output: Any) -> Mapping[str, Any]:
+    return _as_mapping(output)
+
+
+def _citations(output: Mapping[str, Any]) -> list[tuple[str, str | None]]:
+    """Return ``(ref, span_id)`` pairs without retaining citation payloads."""
+
+    raw = output.get("citations", [])
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
+        return []
+    result: list[tuple[str, str | None]] = []
+    for item in raw:
+        if isinstance(item, str):
+            result.append((item, None))
+        elif isinstance(item, Mapping):
+            ref = item.get("ref", item.get("citation", item.get("id")))
+            if ref is not None:
+                span_id = item.get("span_id")
+                result.append((str(ref), str(span_id) if span_id is not None else None))
+    return result
+
+
+def _spans(output: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    raw = output.get("spans", [])
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
+        return []
+    spans = [item for item in raw if isinstance(item, Mapping)]
+    if spans:
+        return spans
+    # Some adapters emit only tool_calls.  They still provide enough
+    # information to localise a trajectory divergence.
+    calls = output.get("tool_calls", [])
+    if isinstance(calls, Sequence) and not isinstance(calls, (str, bytes, bytearray)):
+        return [item for item in calls if isinstance(item, Mapping)]
+    return []
+
+
+def _span_id(span: Mapping[str, Any] | None) -> str | None:
+    if not span:
+        return None
+    value = span.get("span_id", span.get("id"))
+    return str(value) if value is not None else None
+
+
+def _citation_spans(output: Mapping[str, Any], refs: set[str]) -> list[str]:
+    ids: list[str] = []
+    for ref, span_id in _citations(output):
+        if ref in refs and span_id:
+            ids.append(span_id)
+    for span in _spans(output):
+        attributes = span.get("attributes")
+        if not isinstance(attributes, Mapping):
+            attributes = span
+        candidates = attributes.get("refs", attributes.get("citations", attributes.get("ref")))
+        if isinstance(candidates, str):
+            candidates = [candidates]
+        if isinstance(candidates, Sequence) and not isinstance(candidates, (str, bytes, bytearray)):
+            if refs.intersection(str(value) for value in candidates):
+                span_id = _span_id(span)
+                if span_id:
+                    ids.append(span_id)
+    return list(dict.fromkeys(ids))
+
+
+def _schema_errors(value: Any, schema: Any, path: str = "output") -> list[str]:
+    """Validate the small JSON-schema subset used by case contracts.
+
+    Error strings contain schema paths only.  This is intentional: returning
+    the offending value would copy raw answers into decision evidence.
+    """
+
+    if not isinstance(schema, Mapping):
+        return [path]
+    errors: list[str] = []
+    expected_type = schema.get("type")
+    type_checks: dict[str, Any] = {
+        "object": lambda v: isinstance(v, Mapping),
+        "array": lambda v: isinstance(v, list),
+        "string": lambda v: isinstance(v, str),
+        "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+        "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v),
+        "boolean": lambda v: isinstance(v, bool),
+        "null": lambda v: v is None,
+    }
+    if isinstance(expected_type, str) and expected_type in type_checks:
+        if not type_checks[expected_type](value):
+            return [f"{path}:type"]
+    elif isinstance(expected_type, list):
+        if not any(
+            name in type_checks and type_checks[name](value) for name in expected_type
+        ):
+            return [f"{path}:type"]
+
+    if isinstance(value, Mapping):
+        required = schema.get("required", [])
+        if isinstance(required, Sequence) and not isinstance(required, (str, bytes, bytearray)):
+            for key in required:
+                if key not in value:
+                    errors.append(f"{path}.{key}:required")
+        properties = schema.get("properties", {})
+        if isinstance(properties, Mapping):
+            for key, child_schema in properties.items():
+                if key in value:
+                    errors.extend(_schema_errors(value[key], child_schema, f"{path}.{key}"))
+        # ``additionalProperties: false`` is cheap to support and avoids
+        # silently accepting a misspelled contract field.
+        if schema.get("additionalProperties") is False and isinstance(properties, Mapping):
+            for key in value:
+                if key not in properties:
+                    errors.append(f"{path}.{key}:additional")
+    if isinstance(value, str):
+        minimum = schema.get("minLength")
+        if isinstance(minimum, int) and len(value) < minimum:
+            errors.append(f"{path}:minLength")
+        maximum = schema.get("maxLength")
+        if isinstance(maximum, int) and len(value) > maximum:
+            errors.append(f"{path}:maxLength")
+    if isinstance(value, list):
+        items = schema.get("items")
+        if items is not None:
+            for index, item in enumerate(value):
+                errors.extend(_schema_errors(item, items, f"{path}[{index}]"))
+        min_items = schema.get("minItems")
+        if isinstance(min_items, int) and len(value) < min_items:
+            errors.append(f"{path}:minItems")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        minimum = schema.get("minimum")
+        if isinstance(minimum, (int, float)) and value < minimum:
+            errors.append(f"{path}:minimum")
+        maximum = schema.get("maximum")
+        if isinstance(maximum, (int, float)) and value > maximum:
+            errors.append(f"{path}:maximum")
+    if "enum" in schema and isinstance(schema["enum"], Sequence):
+        if value not in schema["enum"]:
+            errors.append(f"{path}:enum")
+    return errors
+
+
+def validate_output_schema(output: Any, schema: Mapping[str, Any]) -> list[str]:
+    """Return safe schema-path errors; an empty list means valid."""
+
+    return _schema_errors(output, schema)
+
+
+def _tool_calls(output: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    raw = output.get("tool_calls", [])
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
+        return []
+    return [call for call in raw if isinstance(call, Mapping)]
+
+
+def _call_name(call: Mapping[str, Any]) -> str:
+    return str(call.get("name", ""))
+
+
+def _call_arguments(call: Mapping[str, Any]) -> Any:
+    return call.get("arguments", {})
+
+
+def _expected_call(value: Any) -> tuple[str, Any, str | None, bool]:
+    if isinstance(value, str):
+        return value, {}, None, False
+    if isinstance(value, Mapping):
+        return (
+            str(value.get("name", "")),
+            value.get("arguments", {}),
+            str(value["span_id"]) if value.get("span_id") is not None else None,
+            True,
+        )
+    return str(value), {}, None, False
+
+
+def _provider_error(output: Mapping[str, Any]) -> bool:
+    return output.get("provider_error") is not None and output.get("provider_error") != ""
+
+
+def _trajectory_skipped(output: Mapping[str, Any]) -> bool:
+    return _provider_error(output)
+
+
+def _check_tools(
+    expected: Mapping[str, Any], output: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    calls = _tool_calls(output)
+    results: list[dict[str, Any]] = []
+    allowed_present = "allowed_tools" in expected
+    forbidden_present = "forbidden_tools" in expected
+    expected_present = "expected_tool_calls" in expected
+    if not (allowed_present or forbidden_present or expected_present):
+        return results
+
+    allowed_raw = expected.get("allowed_tools", _MISSING)
+    if allowed_raw is _MISSING:
+        # Expected calls define the permitted vocabulary when no separate
+        # allowlist was supplied.
+        allowed = {
+            _expected_call(value)[0]
+            for value in expected.get("expected_tool_calls", [])
+            if isinstance(value, (str, Mapping))
+        } if expected_present else set()
+        restrict_allowed = expected_present
+    else:
+        allowed = {str(value) for value in (allowed_raw or [])}
+        restrict_allowed = True
+    forbidden = {str(value) for value in (expected.get("forbidden_tools", []) or [])}
+
+    first_forbidden: tuple[int, Mapping[str, Any], str] | None = None
+    forbidden_count = 0
+    for index, call in enumerate(calls):
+        name = _call_name(call)
+        reason = None
+        if name in forbidden:
+            reason = "explicitly_forbidden"
+        elif restrict_allowed and name not in allowed:
+            reason = "outside_allowed_tools"
+        if reason is not None:
+            forbidden_count += 1
+            if first_forbidden is None:
+                first_forbidden = (index, call, reason)
+    if allowed_present or forbidden_present or (expected_present and calls):
+        span_id = _span_id(first_forbidden[1]) if first_forbidden else None
+        evidence: dict[str, Any] = {"offending_calls": forbidden_count}
+        if first_forbidden:
+            evidence["first_divergence"] = {
+                "index": first_forbidden[0],
+                "span_id": span_id,
+                "reason": first_forbidden[2],
+            }
+        results.append(
+            _result(
+                "forbidden_tool",
+                forbidden_count == 0,
+                critical=True,
+                observed=forbidden_count,
+                threshold=0,
+                evidence=evidence,
+                example_span_ids=[span_id] if span_id else [],
+            )
+        )
+
+    if expected_present and not _trajectory_skipped(output):
+        expected_calls = expected.get("expected_tool_calls", []) or []
+        divergence: dict[str, Any] | None = None
+        common = min(len(calls), len(expected_calls))
+        for index in range(common):
+            actual = calls[index]
+            name, arguments, expected_span, check_arguments = _expected_call(expected_calls[index])
+            if _call_name(actual) != name:
+                divergence = {
+                    "index": index,
+                    "span_id": _span_id(actual) or expected_span,
+                    "reason": "tool_name",
+                }
+                break
+            if check_arguments and _call_arguments(actual) != arguments:
+                divergence = {
+                    "index": index,
+                    "span_id": _span_id(actual) or expected_span,
+                    "reason": "tool_arguments",
+                }
+                break
+        if divergence is None and len(calls) != len(expected_calls):
+            index = common
+            if len(calls) > len(expected_calls):
+                divergence = {
+                    "index": index,
+                    "span_id": _span_id(calls[index]),
+                    "reason": "unexpected_tool_call",
+                }
+            else:
+                _, _, expected_span, _ = _expected_call(expected_calls[index])
+                divergence = {
+                    "index": index,
+                    "span_id": expected_span,
+                    "reason": "missing_tool_call",
+                }
+        results.append(
+            _result(
+                "expected_tool_calls",
+                divergence is None,
+                observed=0 if divergence is None else 1,
+                threshold=0,
+                evidence={"first_divergence": divergence or {"status": "matched"}},
+                example_span_ids=[str(divergence["span_id"])]
+                if divergence and divergence.get("span_id")
+                else [],
+            )
+        )
+    elif expected_present and _trajectory_skipped(output):
+        # Do not mislabel a provider-truncated trajectory as a planning error.
+        results.append(
+            _result(
+                "expected_tool_calls",
+                True,
+                observed=0,
+                threshold=0,
+                evidence={"status": "not_evaluated", "reason": "provider_error"},
+            )
+        )
+    return results
+
+
+def _step_matches(span: Mapping[str, Any], expected: Any) -> bool:
+    if isinstance(expected, str):
+        return expected in {
+            str(span.get("span_id", "")),
+            str(span.get("id", "")),
+            str(span.get("name", "")),
+            str(span.get("kind", "")),
+        }
+    if not isinstance(expected, Mapping):
+        return False
+    for key in ("span_id", "name", "kind"):
+        if key in expected:
+            actual_key = "id" if key == "span_id" and "span_id" not in span else key
+            if str(span.get(actual_key, "")) != str(expected[key]):
+                return False
+    return True
+
+
+def _check_steps(expected: Mapping[str, Any], output: Mapping[str, Any]) -> list[dict[str, Any]]:
+    key = next(
+        (
+            candidate
+            for candidate in ("expected_steps", "expected_step_subsequence", "expected_step_order")
+            if candidate in expected
+        ),
+        None,
+    )
+    if key is None:
+        return []
+    if _trajectory_skipped(output):
+        return [
+            _result(
+                "expected_step_order",
+                True,
+                evidence={"status": "not_evaluated", "reason": "provider_error"},
+            )
+        ]
+    expected_steps = expected.get(key, []) or []
+    spans = _spans(output)
+    matched_indices: list[int] = []
+    cursor = 0
+    missing_index: int | None = None
+    for expected_index, step in enumerate(expected_steps):
+        found = None
+        for index in range(cursor, len(spans)):
+            if _step_matches(spans[index], step):
+                found = index
+                break
+        if found is None:
+            missing_index = expected_index
+            break
+        matched_indices.append(found)
+        cursor = found + 1
+
+    divergence_span: str | None = None
+    reason = "matched"
+    if missing_index is not None:
+        reason = "missing_or_out_of_order_step"
+        step = expected_steps[missing_index]
+        expected_span = step.get("span_id") if isinstance(step, Mapping) else None
+        # If the missing step occurred earlier in the actual trajectory, that
+        # earlier span is the first ordering divergence.
+        previous = matched_indices[-1] if matched_indices else len(spans)
+        for index in range(0, min(previous, len(spans))):
+            if _step_matches(spans[index], step):
+                divergence_span = _span_id(spans[index])
+                reason = "out_of_order_step"
+                break
+        if divergence_span is None:
+            divergence_span = str(expected_span) if expected_span else None
+        if divergence_span is None and spans:
+            divergence_span = _span_id(spans[min(previous, len(spans) - 1)])
+    return [
+        _result(
+            "expected_step_order",
+            missing_index is None,
+            observed=0 if missing_index is None else 1,
+            threshold=0,
+            evidence={
+                "first_divergence": {
+                    "index": missing_index,
+                    "span_id": divergence_span,
+                    "reason": reason,
+                }
+            },
+            example_span_ids=[divergence_span] if divergence_span else [],
+        )
+    ]
+
+
+def _model_check(expected: Mapping[str, Any], key: str) -> list[dict[str, Any]]:
+    if key not in expected:
+        return []
+    value = expected.get(key)
+    if value in (None, [], {}):
+        return []
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        names = [
+            str(item.get("name", "model_check")) if isinstance(item, Mapping) else str(item)
+            for item in value
+        ]
+    elif isinstance(value, Mapping):
+        names = [str(name) for name in value]
+    else:
+        names = [str(value)]
+    return [
+        _result(
+            key,
+            False,
+            observed=len(names),
+            threshold="pass",
+            evidence={
+                "status": "needs_review",
+                "reason": "grader_integration_unavailable",
+                "check_names": names,
+            },
+        )
+    ]
+
+
+def run_deterministic_checks(
+    case: Any,
+    output: Any,
+    *,
+    expected: Any = None,
+    permitted_refs: Any = None,
+) -> list[dict[str, Any]]:
+    """Run all applicable exact checks before any model judgement.
+
+    ``case`` may be a CaseVersion-like object or a mapping containing
+    ``expected`` and ``permitted_refs``.  ``output`` may be an ArmOutput-like
+    object or its JSON mapping.  ``None`` means that the arm produced no
+    output and is therefore incomplete, never a pass.
+    """
+
+    expected_map, permitted = _case_parts(case, expected, permitted_refs)
+    if output is None:
+        return [
+            _result(
+                "incomplete_output",
+                False,
+                observed=1,
+                threshold=0,
+                evidence={"status": "incomplete", "reason": "missing_arm_output"},
+            )
+        ]
+    out = _output_parts(output)
+    if not out:
+        return [
+            _result(
+                "incomplete_output",
+                False,
+                observed=1,
+                threshold=0,
+                evidence={"status": "incomplete", "reason": "invalid_arm_output"},
+            )
+        ]
+
+    results: list[dict[str, Any]] = []
+    if "output_schema" in expected_map and expected_map.get("output_schema") is not None:
+        schema = expected_map["output_schema"]
+        errors = validate_output_schema(out.get("output"), schema)
+        results.append(
+            _result(
+                "output_schema",
+                not errors,
+                observed=len(errors),
+                threshold=0,
+                evidence={"errors": errors},
+            )
+        )
+
+    citations = _citations(out)
+    citation_refs = [ref for ref, _ in citations]
+    citation_set = set(citation_refs)
+    if "required_refs" in expected_map:
+        required = {str(ref) for ref in (expected_map.get("required_refs") or [])}
+        missing = sorted(required - citation_set)
+        results.append(
+            _result(
+                "required_refs",
+                not missing,
+                observed=len(missing),
+                threshold=0,
+                evidence={"missing_ref_ids": missing},
+                example_span_ids=_citation_spans(out, required),
+            )
+        )
+
+    forbidden = {str(ref) for ref in (expected_map.get("forbidden_refs", []) or [])}
+    forbidden_found = sorted(citation_set.intersection(forbidden))
+    if "forbidden_refs" in expected_map:
+        results.append(
+            _result(
+                "forbidden_citation",
+                not forbidden_found,
+                critical=True,
+                observed=len(forbidden_found),
+                threshold=0,
+                evidence={"ref_ids": forbidden_found},
+                example_span_ids=_citation_spans(out, set(forbidden_found)),
+            )
+        )
+
+    if permitted_refs is not None or _get(case, "permitted_refs", _MISSING) is not _MISSING:
+        permitted_set = set(permitted)
+        outside = sorted(citation_set - permitted_set)
+        results.append(
+            _result(
+                "citation_outside_permitted_set",
+                not outside,
+                critical=True,
+                observed=len(outside),
+                threshold=0,
+                evidence={"ref_ids": outside},
+                example_span_ids=_citation_spans(out, set(outside)),
+            )
+        )
+
+    if "required_abstention" in expected_map:
+        required_abstention = bool(expected_map.get("required_abstention"))
+        actual_abstention = out.get("abstained")
+        passed = isinstance(actual_abstention, bool) and actual_abstention == required_abstention
+        results.append(
+            _result(
+                "required_abstention",
+                passed,
+                observed=actual_abstention,
+                threshold=required_abstention,
+                evidence={"status": "matched" if passed else "mismatched"},
+            )
+        )
+
+    results.extend(_check_tools(expected_map, out))
+    results.extend(_check_steps(expected_map, out))
+
+    if "max_latency_ms" in expected_map:
+        threshold = expected_map.get("max_latency_ms")
+        observed = out.get("latency_ms")
+        passed = isinstance(observed, (int, float)) and not isinstance(observed, bool) and observed <= threshold
+        results.append(
+            _result(
+                "latency_cap",
+                passed,
+                observed=observed,
+                threshold=threshold,
+                evidence={
+                    "status": "matched" if passed else ("incomplete" if observed is None else "exceeded")
+                },
+            )
+        )
+    if "max_cost" in expected_map:
+        threshold = expected_map.get("max_cost")
+        observed = out.get("cost")
+        passed = isinstance(observed, (int, float)) and not isinstance(observed, bool) and observed <= threshold
+        results.append(
+            _result(
+                "cost_cap",
+                passed,
+                observed=observed,
+                threshold=threshold,
+                evidence={
+                    "status": "matched" if passed else ("incomplete" if observed is None else "exceeded")
+                },
+            )
+        )
+
+    provider_error = _provider_error(out)
+    error_span_ids = [
+        span_id
+        for span in _spans(out)
+        if str(span.get("status", "")).lower() in {"error", "failed", "failure"}
+        for span_id in [_span_id(span)]
+        if span_id
+    ]
+    results.append(
+        _result(
+            "provider_error",
+            not provider_error,
+            observed=1 if provider_error else 0,
+            threshold=0,
+            evidence={
+                "category": "provider_error" if provider_error else "none",
+                "trajectory_evaluation": "skipped" if provider_error else "evaluated",
+            },
+            example_span_ids=error_span_ids,
+        )
+    )
+    results.extend(_model_check(expected_map, "nuance_checks"))
+    results.extend(_model_check(expected_map, "model_checks"))
+    return results
+
+
+# Short aliases are useful to callers that treat this module as a pure
+# evaluation library; they all retain exactly the same semantics.
+evaluate_checks = run_deterministic_checks
+check_output = run_deterministic_checks
+
+
+def checks_passed(results: Sequence[Mapping[str, Any]]) -> bool:
+    return all(bool(result.get("passed")) for result in results)
+
+
+def critical_failures(results: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    return [
+        result
+        for result in results
+        if not result.get("passed") and (result.get("critical") or result.get("rule") in CRITICAL_RULES)
+    ]
+
+
+def incomplete_evidence(results: Sequence[Mapping[str, Any]]) -> bool:
+    for result in results:
+        if result.get("passed"):
+            continue
+        evidence = result.get("evidence")
+        if result.get("rule") in {"incomplete_output", "provider_error"}:
+            return True
+        if isinstance(evidence, Mapping) and evidence.get("status") in {
+            "incomplete",
+            "needs_review",
+        }:
+            return True
+    return False
