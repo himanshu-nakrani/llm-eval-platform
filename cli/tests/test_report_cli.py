@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from llm_eval_ci import cli
-from llm_eval_ci.client import decision_exit_code
+from llm_eval_ci.client import EvaluationClient, decision_exit_code
 from llm_eval_ci.errors import PublishError, UsageError
 from llm_eval_ci.github import publish_pr_comment
 from llm_eval_ci.models import DecisionResponse
@@ -292,6 +292,41 @@ def test_cli_decision_exit_codes(monkeypatch, capsys, value: str, review_args: l
     assert exit_code == expected_exit
     assert RAW_PAYLOAD not in captured.out + captured.err
     assert "super-secret" not in captured.out + captured.err
+
+
+def test_cli_decision_rejects_mismatched_run_id_without_report(monkeypatch, capsys) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/evaluations/run-1/decision"
+        return httpx.Response(
+            200,
+            headers={"X-Correlation-ID": "corr-mismatch"},
+            json={
+                "run_id": "run-2",
+                "decision": "allowed",
+                "state": "complete",
+                "completed": 1,
+                "expected": 1,
+            },
+        )
+
+    def client(*args, **kwargs) -> EvaluationClient:
+        return EvaluationClient(*args, transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(cli, "EvaluationClient", client)
+    monkeypatch.setenv("LLM_EVAL_API_URL", "https://eval.test")
+    monkeypatch.setenv("LLM_EVAL_API_KEY", "super-secret")
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+
+    exit_code = cli.main(["decision", "run-1", "--no-publish"])
+    captured = capsys.readouterr()
+
+    assert exit_code != 0
+    assert captured.out == ""
+    assert "run_id_mismatch" in captured.err
+    assert "corr-mismatch" in captured.err
+    assert "run-2" not in captured.err
+    assert "super-secret" not in captured.err
 
 
 def test_cli_usage_error_has_distinct_exit_code(monkeypatch, capsys) -> None:

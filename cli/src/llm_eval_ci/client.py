@@ -335,7 +335,14 @@ class EvaluationClient:
             raise APIError(operation, code="network_error") from None
         if response.status_code != 200:
             raise self._error_from_response(response, operation) from None
-        return self._parse_model(response, DecisionResponse, operation)
+        current = self._parse_model(response, DecisionResponse, operation)
+        if current.run_id != run_id:
+            raise APIError(
+                operation,
+                code="run_id_mismatch",
+                correlation_id=self._correlation_id(response),
+            ) from None
+        return current
 
     def run(
         self,
@@ -385,8 +392,6 @@ class EvaluationClient:
                 current = self.decision(run_id, timeout=remaining)
             except EvaluationTimeout:
                 return RunResult(run_id, last_decision, submission.expected_cases, EXIT_INCOMPLETE, True)
-            if current.run_id != run_id:
-                raise APIError("Decision request", code="run_id_mismatch") from None
             if current.expected != submission.expected_cases:
                 return RunResult(run_id, current, submission.expected_cases, EXIT_INCOMPLETE)
             last_decision = current
