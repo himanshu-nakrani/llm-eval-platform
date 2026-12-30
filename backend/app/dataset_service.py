@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import re
 from typing import Any, NoReturn
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
@@ -15,7 +16,12 @@ from sqlalchemy.orm import Session
 from app.errors import APIError
 from app.fixture_service import fixture_ref, get_fixture
 from app.models import CaseVersion, Dataset, DatasetRevision, Fixture, Trace
-from app.privacy import sanitize_sensitive_data
+from app.privacy import contains_sensitive_text, sanitize_sensitive_data
+
+
+_CASE_ID_PATTERN = re.compile(r"^case[_-][A-Za-z0-9_-]{1,128}$")
+_CATEGORY_PATTERN = re.compile(r"^[a-z][a-z0-9_.-]{0,127}$")
+_OPAQUE_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 
 
 class ContractModel(BaseModel):
@@ -28,7 +34,7 @@ class DatasetCreateRequest(ContractModel):
 
 
 class CaseInput(ContractModel):
-    id: str = Field(min_length=1, max_length=128)
+    id: str = Field(min_length=1, max_length=133)
     category: str = Field(min_length=1, max_length=128)
     input: dict[str, Any]
     expected: dict[str, Any]
@@ -76,6 +82,86 @@ def _normalized_string(
     if not normalized or (max_length is not None and len(normalized) > max_length):
         raise APIError(422, code, f"{field} must be nonblank and within the allowed length")
     return normalized
+
+
+def _validated_identifier(
+    value: Any,
+    *,
+    pattern: re.Pattern[str],
+    code: str,
+    message: str,
+) -> str:
+    """Validate opaque metadata without ever including the supplied value in errors."""
+
+    if (
+        not isinstance(value, str)
+        or pattern.fullmatch(value) is None
+        or contains_sensitive_text(value)
+    ):
+        raise APIError(422, code, message)
+    return value
+
+
+def _validate_identifier_list(value: Any, *, code: str, message: str) -> None:
+    if not isinstance(value, list):
+        raise APIError(422, code, message)
+    for item in value:
+        _validated_identifier(
+            item,
+            pattern=_OPAQUE_IDENTIFIER_PATTERN,
+            code=code,
+            message=message,
+        )
+
+
+def _validate_expected_identifiers(expected: Mapping[str, Any]) -> None:
+    """Validate identifier-like expectations, leaving approved payloads to the sanitizer."""
+
+    for key in ("required_refs", "forbidden_refs"):
+        if key in expected:
+            _validate_identifier_list(
+                expected[key],
+                code="invalid_expected_refs",
+                message="Expected refs must be an array of opaque identifiers",
+            )
+    for key in ("allowed_tools", "forbidden_tools"):
+        if key in expected:
+            _validate_identifier_list(
+                expected[key],
+                code="invalid_expected_tools",
+                message="Expected tool names must be an array of opaque identifiers",
+            )
+
+    if "expected_tool_calls" not in expected:
+        return
+    calls = expected["expected_tool_calls"]
+    message = "Expected tool calls must contain opaque names and span IDs"
+    if not isinstance(calls, list):
+        raise APIError(422, "invalid_expected_tool_calls", message)
+    for call in calls:
+        if isinstance(call, str):
+            _validated_identifier(
+                call,
+                pattern=_OPAQUE_IDENTIFIER_PATTERN,
+                code="invalid_expected_tool_calls",
+                message=message,
+            )
+            continue
+        if not isinstance(call, Mapping) or "name" not in call:
+            raise APIError(422, "invalid_expected_tool_calls", message)
+        _validated_identifier(
+            call["name"],
+            pattern=_OPAQUE_IDENTIFIER_PATTERN,
+            code="invalid_expected_tool_calls",
+            message=message,
+        )
+        if call.get("span_id") is not None:
+            _validated_identifier(
+                call["span_id"],
+                pattern=_OPAQUE_IDENTIFIER_PATTERN,
+                code="invalid_expected_tool_calls",
+                message=message,
+            )
 
 
 def _iso_utc(value: datetime | None) -> str | None:
@@ -153,19 +239,17 @@ def _parse_case(value: CaseInput | Mapping[str, Any]) -> CaseInput:
 
 def _normalize_case(value: CaseInput | Mapping[str, Any]) -> dict[str, Any]:
     case = _parse_case(value)
-    case_id = _normalized_string(
+    case_id = _validated_identifier(
         case.id,
-        field="Case ID",
-        max_length=128,
+        pattern=_CASE_ID_PATTERN,
         code="invalid_case_id",
-        message="Case ID must be a nonblank string",
+        message="Case ID must match the required opaque format",
     )
-    category = _normalized_string(
+    category = _validated_identifier(
         case.category,
-        field="Category",
-        max_length=128,
+        pattern=_CATEGORY_PATTERN,
         code="invalid_category",
-        message="Category must be a nonblank string",
+        message="Category must match the required opaque format",
     )
     if not isinstance(case.input, dict) or not isinstance(case.expected, dict):
         _invalid_case("Case input and expected values must be JSON objects", "invalid_case_content")
@@ -186,13 +270,13 @@ def _normalize_case(value: CaseInput | Mapping[str, Any]) -> dict[str, Any]:
             "Payload must be explicitly marked as redacted",
         )
 
+    _validate_expected_identifiers(case.expected)
     permitted_refs = [
-        _normalized_string(
+        _validated_identifier(
             ref,
-            field="Permitted ref",
-            max_length=None,
+            pattern=_OPAQUE_IDENTIFIER_PATTERN,
             code="invalid_permitted_refs",
-            message="Permitted refs must be nonblank strings",
+            message="Permitted refs must be opaque identifiers",
         )
         for ref in case.permitted_refs
     ]

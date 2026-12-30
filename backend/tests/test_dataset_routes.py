@@ -311,7 +311,7 @@ def test_revision_idempotency_and_rejected_raw_content_is_atomic(route_env: Rout
         env,
         [_case(input={"api_key": raw_secret}, payload_approved=False)],
     )
-    duplicate_ids = _create_revision(env, [_case("duplicate"), _case("duplicate")])
+    duplicate_ids = _create_revision(env, [_case("case-duplicate"), _case("case-duplicate")])
     assert rejected.status_code == 422
     assert raw_secret not in rejected.text
     assert duplicate_ids.status_code == 422
@@ -333,6 +333,72 @@ def test_revision_idempotency_and_rejected_raw_content_is_atomic(route_env: Rout
     assert len(cases) == 1
     assert dataset.current_revision == 1
     assert raw_secret not in json.dumps(cases[0].input)
+
+
+def test_sensitive_identifier_metadata_is_rejected_without_echo_or_writes(
+    route_env: RouteEnv,
+) -> None:
+    env = route_env
+    _create_dataset(env)
+    attempts = [
+        (_case("raw-customer-output"), "raw-customer-output"),
+        (_case("case_raw-customer-output"), "case_raw-customer-output"),
+        (_case(category="customer"), "customer"),
+        (_case(permitted_refs=["raw-customer-output"]), "raw-customer-output"),
+        (_case(permitted_refs=["sk-live-rawSecret123"]), "sk-live-rawSecret123"),
+        (_case(expected={"required_refs": ["customer-ref"]}), "customer-ref"),
+        (_case(expected={"forbidden_refs": ["sk-live-rawSecret123"]}), "sk-live-rawSecret123"),
+        (_case(expected={"allowed_tools": ["raw-tool"]}), "raw-tool"),
+        (
+            _case(
+                expected={
+                    "expected_tool_calls": [
+                        {"name": "search", "span_id": "case_raw-customer-output"}
+                    ]
+                }
+            ),
+            "case_raw-customer-output",
+        ),
+    ]
+    for case, rejected in attempts:
+        response = _create_revision(env, [case])
+        assert response.status_code == 422
+        assert rejected not in response.text
+
+    with Session(env.engine) as session:
+        revisions = list(
+            session.scalars(
+                select(DatasetRevision).where(DatasetRevision.tenant_id == env.tenant_a)
+            ).all()
+        )
+        cases = list(
+            session.scalars(
+                select(CaseVersion).where(CaseVersion.tenant_id == env.tenant_a)
+            ).all()
+        )
+        dataset = session.scalar(select(Dataset).where(Dataset.tenant_id == env.tenant_a))
+    assert revisions == []
+    assert cases == []
+    assert dataset.current_revision == 0
+
+    valid = _create_revision(
+        env,
+        [
+            _case(
+                "case_042",
+                expected={
+                    "required_refs": ["policy-v3"],
+                    "forbidden_refs": ["policy-v2"],
+                    "allowed_tools": ["search"],
+                    "expected_tool_calls": [
+                        {"name": "search", "span_id": "span_request"}
+                    ],
+                },
+                permitted_refs=["policy-v3"],
+            )
+        ],
+    )
+    assert valid.status_code == 201, valid.text
 
 
 def test_list_and_detail_never_include_referenced_fixture_payload(route_env: RouteEnv) -> None:

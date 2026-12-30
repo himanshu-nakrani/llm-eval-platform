@@ -234,7 +234,7 @@ def test_duplicate_case_ids_are_rejected_without_merging_near_duplicates(
     tenant_id = tenant_factory()
     _create_dataset(engine, tenant_id)
     with pytest.raises(APIError) as caught:
-        _create_revision(engine, tenant_id, [_case("same"), _case("same")])
+        _create_revision(engine, tenant_id, [_case("case-same"), _case("case-same")])
     assert caught.value.status_code == 422
     assert caught.value.code == "duplicate_case_id"
     revisions, cases, dataset = _manifest_rows(engine, tenant_id)
@@ -280,6 +280,121 @@ def test_invalid_or_unapproved_cases_never_reach_persistence(
     assert dataset.current_revision == 0
 
 
+@pytest.mark.parametrize(
+    ("overrides", "rejected"),
+    [
+        ({"id": "raw-customer-output"}, "raw-customer-output"),
+        ({"id": "case_raw-customer-output"}, "case_raw-customer-output"),
+        ({"category": "customer"}, "customer"),
+        ({"permitted_refs": ["raw-customer-output"]}, "raw-customer-output"),
+        ({"permitted_refs": ["sk-live-rawSecret123"]}, "sk-live-rawSecret123"),
+        ({"expected": {"required_refs": ["customer-ref"]}}, "customer-ref"),
+        ({"expected": {"forbidden_refs": ["sk-live-rawSecret123"]}}, "sk-live-rawSecret123"),
+        ({"expected": {"allowed_tools": ["raw-tool"]}}, "raw-tool"),
+        ({"expected": {"forbidden_tools": ["customer-tool"]}}, "customer-tool"),
+        ({"expected": {"expected_tool_calls": ["raw-customer-output"]}}, "raw-customer-output"),
+        (
+            {"expected": {"expected_tool_calls": [{"name": "sk-live-rawSecret123"}]}},
+            "sk-live-rawSecret123",
+        ),
+        (
+            {
+                "expected": {
+                    "expected_tool_calls": [
+                        {"name": "search", "span_id": "case_raw-customer-output"}
+                    ]
+                }
+            },
+            "case_raw-customer-output",
+        ),
+    ],
+)
+def test_sensitive_identifier_metadata_is_rejected_before_persistence(
+    engine,
+    tenant_factory,
+    overrides,
+    rejected,
+) -> None:
+    tenant_id = tenant_factory()
+    _create_dataset(engine, tenant_id)
+    with pytest.raises(APIError) as caught:
+        _create_revision(engine, tenant_id, [_case(**overrides)])
+    assert caught.value.status_code == 422
+    assert rejected not in str(caught.value)
+    revisions, cases, dataset = _manifest_rows(engine, tenant_id)
+    assert revisions == []
+    assert cases == []
+    assert dataset.current_revision == 0
+
+
+@pytest.mark.parametrize(
+    ("overrides", "rejected"),
+    [
+        ({"id": "case-1!"}, "case-1!"),
+        ({"id": "case_"}, "case_"),
+        ({"category": "Access"}, "Access"),
+        ({"category": "bad category"}, "bad category"),
+        ({"permitted_refs": ["bad/ref"]}, "bad/ref"),
+        ({"expected": {"required_refs": "policy-v3"}}, "policy-v3"),
+        ({"expected": {"allowed_tools": ["bad tool"]}}, "bad tool"),
+        (
+            {"expected": {"expected_tool_calls": [{"name": "search", "span_id": "bad span"}]}},
+            "bad span",
+        ),
+        ({"expected": {"expected_tool_calls": [{"span_id": "span-1"}]}}, "span-1"),
+    ],
+)
+def test_identifier_metadata_shape_is_enforced_before_persistence(
+    engine,
+    tenant_factory,
+    overrides,
+    rejected,
+) -> None:
+    tenant_id = tenant_factory()
+    _create_dataset(engine, tenant_id)
+    with pytest.raises(APIError) as caught:
+        _create_revision(engine, tenant_id, [_case(**overrides)])
+    assert caught.value.status_code == 422
+    assert rejected not in str(caught.value)
+    revisions, cases, dataset = _manifest_rows(engine, tenant_id)
+    assert revisions == []
+    assert cases == []
+    assert dataset.current_revision == 0
+
+
+def test_valid_case_and_expected_identifiers_are_preserved(engine, tenant_factory) -> None:
+    tenant_id = tenant_factory()
+    _create_dataset(engine, tenant_id)
+    case = _case(
+        "case_042",
+        category="policy-v3",
+        permitted_refs=["policy-v3", "sha256:abc"],
+        expected={
+            "required_refs": ["policy-v3"],
+            "forbidden_refs": ["policy-v2"],
+            "allowed_tools": ["search", "tool.v2"],
+            "forbidden_tools": ["delete"],
+            "expected_tool_calls": [
+                "search",
+                {
+                    "name": "tool.v2",
+                    "span_id": "span_request",
+                    "arguments": {"query": "safe"},
+                },
+            ],
+        },
+    )
+    result = _create_revision(engine, tenant_id, [case])
+    assert result.record.manifest_hash == manifest_hash_for_cases([case])
+    _, cases, dataset = _manifest_rows(engine, tenant_id)
+    assert dataset.current_revision == 1
+    assert len(cases) == 1
+    assert cases[0].id == "case_042"
+    assert cases[0].category == "policy-v3"
+    assert cases[0].permitted_refs == ["policy-v3", "sha256:abc"]
+    assert cases[0].expected == case["expected"]
+
+
 def test_unapproved_raw_content_is_not_persisted_or_echoed(engine, tenant_factory) -> None:
     tenant_id = tenant_factory()
     raw_secret = f"raw-{uuid4().hex}"
@@ -309,13 +424,13 @@ def test_service_second_pass_sanitizes_all_case_content(engine, tenant_factory) 
             _case(
                 input={"question": f"Email {raw_email}", "api_key": raw_secret},
                 expected={"answer": f"Contact {raw_email}"},
-                permitted_refs=[f"ref-{raw_email}"],
+                permitted_refs=["ref"],
             )
         ],
     )
 
     assert result.dropped_fields >= 1
-    assert result.redacted_fields >= 3
+    assert result.redacted_fields >= 2
     _, cases, _ = _manifest_rows(engine, tenant_id)
     assert len(cases) == 1
     stored = cases[0]
@@ -331,7 +446,7 @@ def test_service_second_pass_sanitizes_all_case_content(engine, tenant_factory) 
     assert "api_key" not in stored.input
     assert "[REDACTED_EMAIL]" in stored.input["question"]
     assert "[REDACTED_EMAIL]" in stored.expected["answer"]
-    assert "[REDACTED_EMAIL]" in stored.permitted_refs[0]
+    assert stored.permitted_refs == ["ref"]
 
     with Session(engine) as session:
         detail = get_dataset_detail(session, tenant_id, "dataset")
@@ -399,7 +514,7 @@ def test_fixture_and_trace_references_are_validated_and_tenant_isolated(
         ({"source_trace_id": "trace-missing"}, 422),
     ):
         with pytest.raises(APIError) as caught:
-            _create_revision(engine, tenant_id, [_case("rejected", **overrides)])
+            _create_revision(engine, tenant_id, [_case("case-rejected", **overrides)])
         assert caught.value.status_code == expected_status
 
     revisions, cases, dataset = _manifest_rows(engine, tenant_id)
