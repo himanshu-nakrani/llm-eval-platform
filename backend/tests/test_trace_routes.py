@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from app import trace_routes
 from app.config import Settings
 from app.database import create_db_engine, get_db
 from app.main import create_app
@@ -167,6 +168,48 @@ def test_rate_limit_returns_correlation_safe_429_and_retry_after(trace_env) -> N
     now[0] = 60.0
     allowed = _post(client, [_span(trace_id="rate-three")])
     assert allowed.status_code == 202
+
+
+def test_idempotent_replay_does_not_consume_rate_limit(
+    trace_env, engine, monkeypatch
+) -> None:
+    client, application = trace_env
+    ingest_calls = 0
+    ingest = trace_routes.ingest_trace_batch
+
+    def counted_ingest(*args, **kwargs):
+        nonlocal ingest_calls
+        ingest_calls += 1
+        return ingest(*args, **kwargs)
+
+    monkeypatch.setattr(trace_routes, "ingest_trace_batch", counted_ingest)
+    application.state.trace_rate_limiter = FixedWindowRateLimiter(
+        limit=1,
+        window_seconds=60,
+        span_limit=100,
+    )
+    trace_id = f"replay-rate-{uuid4().hex}"
+    body = [_span(trace_id=trace_id)]
+    key = uuid4().hex
+
+    first = _post(client, body, idempotency_key=key)
+    assert first.status_code == 202
+
+    replay = _post(client, body, idempotency_key=key)
+    assert replay.status_code == 202
+    assert replay.json() == first.json()
+
+    limited = _post(client, [_span(trace_id=f"new-{trace_id}")])
+    assert limited.status_code == 429
+    assert ingest_calls == 1
+
+    with Session(engine) as session:
+        stored_spans = session.scalar(
+            select(func.count())
+            .select_from(Span)
+            .where(Span.tenant_id == "tenant-a", Span.trace_id == trace_id)
+        )
+        assert stored_spans == 1
 
 
 def test_batch_cap_is_configurable_and_hard_capped_at_one_thousand(

@@ -161,12 +161,6 @@ async def create_trace_batch(
             "batch_too_large",
             f"Trace batches may contain at most {batch_cap} spans",
         )
-    retry_after = _rate_limiter(request).consume(
-        identity.tenant_id, len(payload.spans)
-    )
-    if retry_after is not None:
-        raise _rate_limit_error(retry_after)
-
     try:
         submitted_body = await request.json()
         request_hash = fingerprint_request(request, submitted_body)
@@ -181,6 +175,11 @@ async def create_trace_batch(
     ) as transaction:
         if transaction.replayed:
             return transaction.replay_response()
+        retry_after = _rate_limiter(request).consume(
+            identity.tenant_id, len(payload.spans)
+        )
+        if retry_after is not None:
+            raise _rate_limit_error(retry_after)
         result = ingest_trace_batch(
             session,
             identity,
