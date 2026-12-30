@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  createEvaluation: vi.fn(async () => ({
+  createEvaluation: vi.fn(async (_request: unknown) => ({
     run_id: "run_test",
     state: "queued" as const,
     expected_cases: 1,
@@ -21,6 +21,8 @@ vi.mock("@/lib/api", () => ({
 }));
 
 import { createEvaluationAction } from "@/lib/actions";
+import { armSchema } from "@/lib/arm-validation";
+import type { EvaluationRequest } from "@/lib/types";
 
 function validForm(): FormData {
   const form = new FormData();
@@ -53,6 +55,22 @@ function validForm(): FormData {
 async function submit(form: FormData) {
   return createEvaluationAction({ status: "idle" }, form);
 }
+
+function submittedEvaluation(): EvaluationRequest {
+  const request = mocks.createEvaluation.mock.calls[0]?.[0];
+  if (!request) {
+    throw new Error("Expected an evaluation request");
+  }
+  return request as EvaluationRequest;
+}
+
+const validArm = {
+  app_revision: "app-v1",
+  prompt_revision: "prompt-v1",
+  model: "model-v1",
+  provider_revision: "provider-v1",
+  adapter: { type: "fixture", ref: `sha256:${"a".repeat(64)}` },
+};
 
 describe("evaluation adapter security validation", () => {
   beforeEach(() => {
@@ -120,5 +138,49 @@ describe("evaluation adapter security validation", () => {
     const state = await submit(form);
     expect(state.status).toBe("success");
     expect(mocks.createEvaluation).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("evaluation payload approval validation", () => {
+  beforeEach(() => {
+    mocks.createEvaluation.mockClear();
+  });
+
+  it("accepts explicit approval and submits it only for the opted-in arm", async () => {
+    const approval = { approved: true, redaction_state: "redacted" };
+    expect(
+      armSchema.safeParse({ ...validArm, payload_approval: approval }).success,
+    ).toBe(true);
+
+    const form = validForm();
+    form.set("baseline.payload_approval", "true");
+    const state = await submit(form);
+
+    expect(state.status).toBe("success");
+    const request = submittedEvaluation();
+    expect(request.baseline.payload_approval).toEqual(approval);
+    expect(request.candidate).not.toHaveProperty("payload_approval");
+  });
+
+  it.each([
+    ["false approval", { approved: false, redaction_state: "redacted" }],
+    ["unredacted output", { approved: true, redaction_state: "unredacted" }],
+    [
+      "extra approval fields",
+      { approved: true, redaction_state: "redacted", output: "raw customer payload" },
+    ],
+  ])("rejects %s", (_label, approval) => {
+    expect(
+      armSchema.safeParse({ ...validArm, payload_approval: approval }).success,
+    ).toBe(false);
+  });
+
+  it("omits payload approval by default", async () => {
+    const state = await submit(validForm());
+
+    expect(state.status).toBe("success");
+    const request = submittedEvaluation();
+    expect(request.baseline).not.toHaveProperty("payload_approval");
+    expect(request.candidate).not.toHaveProperty("payload_approval");
   });
 });

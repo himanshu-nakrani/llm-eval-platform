@@ -53,6 +53,11 @@ class HTTPAdapter(ContractModel):
         return value
 
 
+class PayloadApproval(ContractModel):
+    approved: Literal[True]
+    redaction_state: Literal["redacted"]
+
+
 class ArmPin(ContractModel):
     app_revision: str = Field(min_length=1)
     prompt_revision: str = Field(min_length=1)
@@ -60,6 +65,7 @@ class ArmPin(ContractModel):
     provider_revision: str = Field(min_length=1)
     tool_fixtures: dict[str, FixtureRef] | None = None
     adapter: Annotated[FixtureAdapter | HTTPAdapter, Field(discriminator="type")]
+    payload_approval: PayloadApproval | None = None
 
 
 class GatePin(ContractModel):

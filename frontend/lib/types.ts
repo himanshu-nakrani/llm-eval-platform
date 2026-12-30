@@ -146,6 +146,11 @@ export type ArmAdapter =
   | { type: "fixture"; ref: string }
   | { type: "http"; url: string };
 
+export interface PayloadApproval {
+  approved: true;
+  redaction_state: "redacted";
+}
+
 export interface ArmPin {
   app_revision: string;
   prompt_revision: string;
@@ -153,6 +158,7 @@ export interface ArmPin {
   provider_revision: string;
   tool_fixtures?: Record<string, `sha256:${string}`>;
   adapter: ArmAdapter;
+  payload_approval?: PayloadApproval;
 }
 
 export interface ToolCall {

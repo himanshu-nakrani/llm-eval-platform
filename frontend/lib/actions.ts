@@ -19,6 +19,7 @@ import {
   getLatestCalibration,
 } from "@/lib/api";
 import { ApiError } from "@/lib/errors";
+import { armSchema } from "@/lib/arm-validation";
 import type { ActionState, CaseInput, EvaluationRequest } from "@/lib/types";
 
 class ActionInputError extends Error {}
@@ -26,16 +27,6 @@ class ActionInputError extends Error {}
 const jsonObjectSchema = z.record(z.unknown());
 const requiredString = z.string().trim().min(1);
 const positiveInteger = z.number().int().positive();
-const fixtureReferenceSchema = z.custom<`sha256:${string}`>(
-  (value) =>
-    typeof value === "string" && /^sha256:[0-9a-f]{64}$/.test(value),
-  {
-    message:
-      "Tool fixture values must be sha256: references followed by exactly 64 lowercase hexadecimal characters; inline content is not allowed",
-  },
-);
-const toolFixturesSchema = z.record(fixtureReferenceSchema);
-
 const caseSchema = z
   .object({
     id: requiredString,
@@ -48,42 +39,6 @@ const caseSchema = z
     redaction_state: z.literal("redacted"),
     payload_approved: z.literal(true),
     mandatory: z.boolean(),
-  })
-  .strict();
-
-const adapterSchema = z.discriminatedUnion("type", [
-  z
-    .object({ type: z.literal("fixture"), ref: requiredString })
-    .strict(),
-  z
-    .object({
-      type: z.literal("http"),
-      url: requiredString
-        .url()
-        .refine((value) => /^https?:\/\//i.test(value), {
-          message: "HTTP adapter URLs must use http or https",
-        })
-        .refine(
-          (value) => {
-            const url = new URL(value);
-            return !url.username && !url.password;
-          },
-          {
-            message: "HTTP adapter URLs must not include username or password credentials",
-          },
-        ),
-    })
-    .strict(),
-]);
-
-const armSchema = z
-  .object({
-    app_revision: requiredString,
-    prompt_revision: requiredString,
-    model: requiredString,
-    provider_revision: requiredString,
-    tool_fixtures: toolFixturesSchema.optional(),
-    adapter: adapterSchema,
   })
   .strict();
 
@@ -205,6 +160,9 @@ function parseCases(formData: FormData): CaseInput[] {
 
 function parseArm(formData: FormData, prefix: "baseline" | "candidate") {
   const toolFixtures = readString(formData, `${prefix}.tool_fixtures`);
+  const payloadApproval = readCheckbox(formData, `${prefix}.payload_approval`)
+    ? { approved: true, redaction_state: "redacted" } as const
+    : undefined;
   return {
     app_revision: readString(formData, `${prefix}.app_revision`),
     prompt_revision: readString(formData, `${prefix}.prompt_revision`),
@@ -214,6 +172,7 @@ function parseArm(formData: FormData, prefix: "baseline" | "candidate") {
       ? parseJsonObject(toolFixtures, `${prefix} tool fixtures`)
       : undefined,
     adapter: parseJson(readString(formData, `${prefix}.adapter`), `${prefix} adapter`),
+    ...(payloadApproval ? { payload_approval: payloadApproval } : {}),
   };
 }
 

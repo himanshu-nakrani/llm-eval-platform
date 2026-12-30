@@ -15,6 +15,7 @@ export function ArmPinCard({ title, pin }: { title: string; pin: ArmPin }) {
         <div><dt>Model</dt><dd>{pin.model}</dd></div>
         <div><dt>Provider revision</dt><dd>{pin.provider_revision}</dd></div>
         <div><dt>Adapter</dt><dd>{adapter}</dd></div>
+        <div><dt>HTTP payload approval</dt><dd>{pin.payload_approval ? "Approved · redacted" : "Not approved"}</dd></div>
       </dl>
       <div className="section-space">
         <h4>Governed tool fixture references</h4>

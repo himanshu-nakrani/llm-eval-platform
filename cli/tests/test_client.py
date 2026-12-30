@@ -53,6 +53,43 @@ def test_evaluation_pins_accept_only_governed_fixture_refs() -> None:
         EvaluationRequest.model_validate(body)
 
 
+def test_evaluation_pins_accept_explicit_redacted_payload_approval() -> None:
+    body = evaluation().canonical_body()
+    approval = {"approved": True, "redaction_state": "redacted"}
+    body["baseline"]["payload_approval"] = approval
+
+    parsed = EvaluationRequest.model_validate(body)
+
+    assert parsed.baseline.payload_approval is not None
+    assert parsed.baseline.payload_approval.model_dump(mode="json") == approval
+    assert "payload_approval" not in parsed.canonical_body()["candidate"]
+
+
+@pytest.mark.parametrize(
+    "approval",
+    [
+        {"approved": False, "redaction_state": "redacted"},
+        {"approved": True, "redaction_state": "unredacted"},
+        {
+            "approved": True,
+            "redaction_state": "redacted",
+            "output": "raw customer payload",
+        },
+    ],
+)
+def test_evaluation_pins_reject_invalid_payload_approval(approval: dict) -> None:
+    body = evaluation().canonical_body()
+    body["baseline"]["payload_approval"] = approval
+    with pytest.raises(ValueError):
+        EvaluationRequest.model_validate(body)
+
+
+def test_payload_approval_is_omitted_by_default() -> None:
+    body = evaluation().canonical_body()
+    assert "payload_approval" not in body["baseline"]
+    assert "payload_approval" not in body["candidate"]
+
+
 @pytest.mark.parametrize(
     "url",
     [

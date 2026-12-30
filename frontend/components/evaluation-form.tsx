@@ -59,7 +59,22 @@ function ArmFields({ prefix, title }: { prefix: "baseline" | "candidate"; title:
           aria-describedby={`${prefix}-adapter-help`}
         />
         <small id={`${prefix}-adapter-help`}>
-          Use {"{\"type\":\"fixture\",\"ref\":\"sha256:…\"}"} or {"{\"type\":\"http\",\"url\":\"https://…\"}"}. HTTP URLs must not include username or password credentials. The selected adapter is frozen into this run.
+          Use {"{\"type\":\"fixture\",\"ref\":\"sha256:…\"}"} or {"{\"type\":\"http\",\"url\":\"https://…\"}"}. HTTP URLs must not include username or password credentials.           The selected adapter is frozen into this run.
+        </small>
+      </div>
+      <div className="field">
+        <label className="checkbox-field" htmlFor={`${prefix}-payload-approval`}>
+          <input
+            id={`${prefix}-payload-approval`}
+            type="checkbox"
+            name={`${prefix}.payload_approval`}
+            value="true"
+            aria-describedby={`${prefix}-payload-approval-help`}
+          />
+          <span>Approve redacted HTTP payload capture for model grading</span>
+        </label>
+        <small id={`${prefix}-payload-approval-help`}>
+          For HTTP adapters, checked approval allows sanitized outputs to be stored as governed seven-day fixtures and sent to the model grader. Without it, raw HTTP output is neither persisted nor sent to the model grader, and nuance checks become needs_review / governed_output_required. Fixture-adapter outputs are already governed and need no additional approval.
         </small>
       </div>
     </fieldset>
