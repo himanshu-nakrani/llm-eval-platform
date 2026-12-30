@@ -289,6 +289,11 @@ def test_prompt_pair_is_persisted_exactly_matched_and_returned() -> None:
         created_by="reviewer",
     )
     assert automated_quality_enabled(session=session, **pins) is False
+    assert calibration_to_dict(session.scalar.return_value)["automated_quality_approval"] is False
+
+    session.scalar.return_value.baseline_prompt_revision = "prompt-baseline-1"
+    session.scalar.return_value.candidate_prompt_revision = "prompt-candidate-1"
+    assert calibration_to_dict(session.scalar.return_value)["automated_quality_approval"] is True
 
 
 def test_latest_calibration_rejects_a_cross_tenant_row() -> None:

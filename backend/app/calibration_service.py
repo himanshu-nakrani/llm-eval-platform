@@ -222,6 +222,26 @@ def latest_calibration(
     return calibration
 
 
+def _automated_approval(calibration: Calibration) -> bool:
+    """Return approval only for well-formed, exactly prompt-pinned evidence."""
+
+    if not _valid_prompt_revision(
+        calibration.baseline_prompt_revision
+    ) or not _valid_prompt_revision(calibration.candidate_prompt_revision):
+        return False
+    held_out_agreement = calibration.held_out_agreement
+    if (
+        isinstance(held_out_agreement, bool)
+        or not isinstance(held_out_agreement, (int, float))
+        or not math.isfinite(held_out_agreement)
+        or not 0 <= held_out_agreement <= 1
+        or held_out_agreement < AUTOMATED_QUALITY_THRESHOLD
+        or not isinstance(calibration.metrics, Mapping)
+    ):
+        return False
+    return calibration.metrics.get("automated_quality_approval") is True
+
+
 def automated_quality_enabled(
     *,
     session: Session,
@@ -241,19 +261,7 @@ def automated_quality_enabled(
         baseline_prompt_revision=baseline_prompt_revision,
         candidate_prompt_revision=candidate_prompt_revision,
     )
-    if calibration is None:
-        return False
-    held_out_agreement = calibration.held_out_agreement
-    if (
-        isinstance(held_out_agreement, bool)
-        or not isinstance(held_out_agreement, (int, float))
-        or not math.isfinite(held_out_agreement)
-        or not 0 <= held_out_agreement <= 1
-        or held_out_agreement < AUTOMATED_QUALITY_THRESHOLD
-        or not isinstance(calibration.metrics, Mapping)
-    ):
-        return False
-    return calibration.metrics.get("automated_quality_approval") is True
+    return calibration is not None and _automated_approval(calibration)
 
 
 def calibration_to_dict(calibration: Calibration) -> dict[str, Any]:
@@ -275,10 +283,7 @@ def calibration_to_dict(calibration: Calibration) -> dict[str, Any]:
         "sample_size": calibration.sample_size,
         "held_out_agreement": calibration.held_out_agreement,
         "metrics": calibration.metrics,
-        "automated_quality_approval": calibration.metrics.get(
-            "automated_quality_approval"
-        )
-        is True,
+        "automated_quality_approval": _automated_approval(calibration),
         "created_by": calibration.created_by,
         "created_at": created_at_value,
     }
