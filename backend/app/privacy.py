@@ -240,6 +240,52 @@ def sanitize_sensitive_data(content: Any) -> SanitizationResult:
     )
 
 
+_SENSITIVE_TEXT_PARTS = frozenset(
+    {
+        "api",
+        "apikey",
+        "auth",
+        "authentication",
+        "authorization",
+        "bearer",
+        "cookie",
+        "credential",
+        "credentials",
+        "customer",
+        "header",
+        "headers",
+        "jwt",
+        "key",
+        "pk",
+        "password",
+        "passwd",
+        "private",
+        "raw",
+        "secret",
+        "session",
+        "sk",
+        "token",
+    }
+)
+
+
+def contains_sensitive_text(value: Any) -> bool:
+    """Return whether an identifier/metadata value needs governance review.
+
+    Character-shape checks alone cannot establish that an adapter-supplied
+    value is opaque. Combine normalized sensitive-token detection with the
+    same credential/email patterns used by the recursive sanitizer.
+    """
+
+    if not isinstance(value, str) or not value:
+        return False
+    parts = set(_normalize_key(value).split("_"))
+    if parts & _SENSITIVE_TEXT_PARTS:
+        return True
+    _, changed = _redact_string(value)
+    return changed
+
+
 def sanitize_content(content: Any) -> SanitizationResult:
     """Alias with a content-oriented name for trace and dataset callers."""
 
@@ -250,6 +296,7 @@ __all__ = [
     "REDACTED_EMAIL",
     "REDACTED_VALUE",
     "SanitizationResult",
+    "contains_sensitive_text",
     "sanitize_content",
     "sanitize_sensitive_data",
 ]

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from app.privacy import sanitize_sensitive_data
+from app.privacy import contains_sensitive_text, sanitize_sensitive_data
 
 
 def test_second_pass_recursively_drops_secrets_and_preserves_usage() -> None:
@@ -102,6 +102,20 @@ def test_acronym_and_camel_case_keys_follow_the_same_privacy_rules() -> None:
 
     assert result.content == {"tokensIn": 2, "tokensOut": 3, "maxTokens": 10}
     assert result.dropped_fields == 1
+
+
+def test_sensitive_text_detection_preserves_opaque_metadata() -> None:
+    for value in ("case_042", "case-1", "span_request", "policy-v3", "access", "/ask"):
+        assert not contains_sensitive_text(value), value
+    for value in (
+        "raw-customer-output",
+        "sk-live-rawSecret123",
+        "api_key=raw-string-key",
+        "person@example.com",
+        "Bearer abcdef123456",
+        "session-token-value",
+    ):
+        assert contains_sensitive_text(value), value
 
 
 def test_sanitizing_already_sanitized_content_is_stable() -> None:
