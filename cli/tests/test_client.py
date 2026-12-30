@@ -21,7 +21,7 @@ def arm(revision: str) -> dict:
         "prompt_revision": "prompt-v1",
         "model": "model-v1",
         "provider_revision": "provider-v1",
-        "adapter": {"type": "fixture", "ref": "sha256:abc123"},
+        "adapter": {"type": "fixture", "ref": "sha256:" + "a" * 64},
     }
 
 
@@ -40,6 +40,32 @@ def evaluation() -> EvaluationRequest:
             },
         }
     )
+
+
+def test_evaluation_pins_accept_only_governed_fixture_refs() -> None:
+    body = evaluation().model_dump(mode="json")
+    body["baseline"]["tool_fixtures"] = {"search": "sha256:" + "b" * 64}
+    parsed = EvaluationRequest.model_validate(body)
+    assert parsed.baseline.tool_fixtures == {"search": "sha256:" + "b" * 64}
+
+    body["baseline"]["tool_fixtures"] = {"search": {"content": "raw customer text"}}
+    with pytest.raises(ValueError):
+        EvaluationRequest.model_validate(body)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://user:pass@example.test/evaluate",
+        "https://user@example.test/evaluate",
+        "ftp://example.test/evaluate",
+    ],
+)
+def test_evaluation_pins_reject_credential_bearing_or_non_http_adapters(url: str) -> None:
+    body = evaluation().model_dump(mode="json")
+    body["baseline"]["adapter"] = {"type": "http", "url": url}
+    with pytest.raises(ValueError):
+        EvaluationRequest.model_validate(body)
 
 
 def decision_json(
