@@ -428,6 +428,118 @@ def test_cross_tenant_detail_is_404_and_dedupe_is_tenant_scoped(trace_env, engin
         assert count == 2
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("trace_id", "sk-live-rawSecret123"),
+        ("span_id", "raw-customer-text"),
+        ("parent_id", "raw customer"),
+        ("kind", "raw customer"),
+        ("status", "raw-customer-text"),
+        ("name", "raw customer text"),
+        ("name", "raw-customer-text"),
+    ],
+)
+def test_ingest_only_invalid_envelope_metadata_never_leaks(
+    trace_env, engine, caplog, field: str, value: str
+) -> None:
+    client, _ = trace_env
+    caplog.set_level(logging.DEBUG)
+    marker = "raw-customer-text"
+    span = _span(
+        trace_id=f"invalid-{uuid4().hex}",
+        payload={"text": marker},
+        payload_approved=True,
+    )
+    span[field] = value
+
+    response = _post(client, [span], api_key="test-ingest-key")
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "validation_error"
+    assert marker not in response.text
+    assert value not in response.text
+    assert marker not in caplog.text
+    assert value not in caplog.text
+    with Session(engine) as session:
+        for model in (Span, Trace, Fixture, IdempotencyRecord):
+            count = session.scalar(
+                select(func.count())
+                .select_from(model)
+                .where(model.tenant_id == "tenant-a")
+            )
+            assert count == 0
+
+
+def test_ingest_only_raw_route_and_attribute_values_are_dropped_without_leaks(
+    trace_env, engine, caplog
+) -> None:
+    client, _ = trace_env
+    caplog.set_level(logging.DEBUG)
+    marker = f"raw-customer-{uuid4().hex}"
+    secret = "sk-live-rawSecret123"
+    trace_id = f"safe-{uuid4().hex}"
+    invalid = {
+        "route": f"/ask/{marker}",
+        "step": secret,
+        "model": marker,
+        "provider_revision": "free form",
+        "tokens_in": -1,
+        "tokens_out": "3",
+        "cost": True,
+        "app_revision": marker,
+        "pseudonymous_actor_id": "raw actor",
+    }
+
+    response = _post(
+        client,
+        [
+            _span(
+                trace_id=trace_id,
+                attributes=invalid,
+                payload={"text": marker},
+                payload_approved=True,
+            )
+        ],
+        api_key="test-ingest-key",
+    )
+
+    assert response.status_code == 202
+    assert response.json()["accepted"] == 1
+    assert response.json()["dropped_attributes"] == len(invalid)
+    assert response.json()["discarded_payloads"] == 1
+    assert marker not in response.text
+    assert secret not in response.text
+
+    detail = client.get(
+        f"/v1/traces/{trace_id}", headers={"X-API-Key": "test-reviewer-key"}
+    )
+    assert detail.status_code == 200
+    assert detail.json()["spans"][0]["attributes"] == {}
+    assert marker not in detail.text
+    assert secret not in detail.text
+
+    with Session(engine) as session:
+        stored = session.scalar(
+            select(Span).where(
+                Span.tenant_id == "tenant-a", Span.trace_id == trace_id
+            )
+        )
+        assert stored is not None
+        assert stored.attributes == {}
+        assert stored.payload_ref is None
+        assert marker not in str(stored.__dict__)
+        assert secret not in str(stored.__dict__)
+        fixture_count = session.scalar(
+            select(func.count())
+            .select_from(Fixture)
+            .where(Fixture.tenant_id == "tenant-a")
+        )
+        assert fixture_count == 0
+    assert marker not in caplog.text
+    assert secret not in caplog.text
+
+
 def test_validation_errors_do_not_echo_raw_payload(trace_env, caplog) -> None:
     client, _ = trace_env
     caplog.set_level(logging.DEBUG)

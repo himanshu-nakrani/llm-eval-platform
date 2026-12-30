@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -17,7 +19,7 @@ from app.auth import Identity
 from app.errors import APIError
 from app.fixture_service import get_fixture, store_fixture
 from app.models import Span, Trace
-from app.privacy import sanitize_sensitive_data
+from app.privacy import contains_sensitive_text, sanitize_sensitive_data
 
 ALLOWED_ATTRIBUTES = frozenset(
     {
@@ -35,6 +37,20 @@ ALLOWED_ATTRIBUTES = frozenset(
 MAX_BATCH_SPANS = 1_000
 DEFAULT_PARTIAL_AFTER_SECONDS = 120
 _INSERT_CHUNK_SIZE = 500
+_OPAQUE_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]*")
+_ROUTE_FORBIDDEN = re.compile(r"[\s?#\x00-\x1f\x7f-\x9f]")
+_SLUG_ATTRIBUTES = frozenset(
+    {
+        "step",
+        "model",
+        "provider_revision",
+        "app_revision",
+        "pseudonymous_actor_id",
+    }
+)
+_NUMERIC_ATTRIBUTES = frozenset({"tokens_in", "tokens_out", "cost"})
+_ATTRIBUTE_SLUG_MAX_LENGTH = 128
+_DROP_ATTRIBUTE = object()
 
 Clock = Callable[[], datetime]
 
@@ -66,7 +82,7 @@ class SpanInput(BaseModel):
     kind: str = Field(min_length=1, max_length=64)
     name: str = Field(min_length=1, max_length=256)
     started_at: datetime
-    elapsed_ms: float = Field(ge=0, allow_inf_nan=False)
+    elapsed_ms: float = Field(ge=0, allow_inf_nan=False, strict=True)
     status: str = Field(default="ok", min_length=1, max_length=64)
     attributes: dict[str, Any] = Field(default_factory=dict)
     payload: Any = None
@@ -124,35 +140,94 @@ def _chunks(values: list[Any], size: int = _INSERT_CHUNK_SIZE) -> Iterator[list[
         yield values[offset : offset + size]
 
 
-def _allowlist_value(value: Any) -> tuple[Any, int]:
-    """Recursively apply the attribute allowlist without copying dropped values."""
+def _is_opaque_slug(value: Any, max_length: int) -> bool:
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= max_length
+        and _OPAQUE_SLUG.fullmatch(value) is not None
+        and not contains_sensitive_text(value)
+    )
 
-    if isinstance(value, Mapping):
-        clean: dict[str, Any] = {}
-        dropped = 0
-        for key, item in value.items():
-            if key not in ALLOWED_ATTRIBUTES:
-                dropped += 1
-                continue
-            clean_item, nested_dropped = _allowlist_value(item)
+
+def _is_route_path(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and value.startswith("/")
+        and not value.startswith("//")
+        and _ROUTE_FORBIDDEN.search(value) is None
+        and not contains_sensitive_text(value)
+    )
+
+
+def _is_nonnegative_number(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return value >= 0
+    return (
+        isinstance(value, float)
+        and math.isfinite(value)
+        and value >= 0
+    )
+
+
+def _valid_attribute_value(key: str, value: Any) -> bool:
+    if key == "route":
+        return _is_route_path(value)
+    if key in _SLUG_ATTRIBUTES:
+        return _is_opaque_slug(value, _ATTRIBUTE_SLUG_MAX_LENGTH)
+    if key in _NUMERIC_ATTRIBUTES:
+        return _is_nonnegative_number(value) and not contains_sensitive_text(value)
+    return False
+
+
+def _validate_span_envelope(span: SpanInput) -> None:
+    slug_fields = (
+        (span.trace_id, 128),
+        (span.span_id, 128),
+        (span.kind, 64),
+        (span.name, 256),
+        (span.status, 64),
+        (span.redaction_state, 32),
+    )
+    if any(not _is_opaque_slug(value, limit) for value, limit in slug_fields):
+        raise APIError(422, "validation_error", "Request validation failed")
+    if span.parent_id is not None and not _is_opaque_slug(span.parent_id, 128):
+        raise APIError(422, "validation_error", "Request validation failed")
+    if not _is_nonnegative_number(span.elapsed_ms):
+        raise APIError(422, "validation_error", "Request validation failed")
+
+
+def _allowlist_value(
+    value: Any, attribute: str | None = None
+) -> tuple[Any, int]:
+    """Apply the attribute allowlist and value shapes without copying drops."""
+
+    if attribute is not None:
+        if _valid_attribute_value(attribute, value):
+            return value, 0
+        return _DROP_ATTRIBUTE, 1
+    if not isinstance(value, Mapping):
+        return _DROP_ATTRIBUTE, 1
+
+    clean: dict[str, Any] = {}
+    dropped = 0
+    for key, item in value.items():
+        if key not in ALLOWED_ATTRIBUTES:
+            dropped += 1
+            continue
+        clean_item, nested_dropped = _allowlist_value(item, key)
+        if clean_item is not _DROP_ATTRIBUTE:
             clean[key] = clean_item
-            dropped += nested_dropped
-        return clean, dropped
-    if isinstance(value, (list, tuple)):
-        clean_items: list[Any] = []
-        dropped = 0
-        for item in value:
-            clean_item, nested_dropped = _allowlist_value(item)
-            clean_items.append(clean_item)
-            dropped += nested_dropped
-        return clean_items, dropped
-    return value, 0
+        dropped += nested_dropped
+    return clean, dropped
 
 
 def _prepare_span(
     span: SpanInput,
     identity: Identity,
 ) -> _PreparedSpan:
+    _validate_span_envelope(span)
     try:
         allowlisted, dropped = _allowlist_value(span.attributes)
         sanitization = sanitize_sensitive_data(allowlisted)
@@ -161,7 +236,7 @@ def _prepare_span(
             raise TypeError
         # Validate finite JSON before any database parameter contains the data.
         json.dumps(attributes, allow_nan=False)
-    except (TypeError, ValueError, RecursionError):
+    except (TypeError, ValueError, OverflowError, RecursionError):
         raise APIError(
             422,
             "invalid_span_attributes",

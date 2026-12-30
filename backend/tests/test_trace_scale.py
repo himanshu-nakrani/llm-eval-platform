@@ -48,7 +48,7 @@ def test_ev01_ten_thousand_unique_plus_thousand_duplicates_random_order(engine) 
                 "started_at": started + timedelta(milliseconds=index),
                 "elapsed_ms": 1,
                 "status": "ok",
-                "attributes": {"step": index},
+                "attributes": {"step": f"step-{index:05d}"},
             }
         )
 

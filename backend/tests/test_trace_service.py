@@ -321,27 +321,147 @@ def test_attribute_allowlist_drop_counts_and_second_pass(engine) -> None:
                     "tokens_in": 12,
                     "authorization": "raw-authorization",
                     "customer_text": "raw-customer",
-                    "step": {
-                        "route": "/allowed",
-                        "tokens_out": 3,
-                        "secret": "raw-secret",
-                    },
+                    "step": "step-1",
+                    "tokens_out": 3,
+                    "secret": "raw-secret",
                 },
             )
         ],
         clock,
     )
-    assert result.dropped_attributes == 3
+    assert result.dropped_attributes == 4
     detail = _detail(engine, identity, trace_id, clock)
     attributes = detail["spans"][0]["attributes"]
     assert attributes == {
-        "route": "[REDACTED_EMAIL]",
         "tokens_in": 12,
-        "step": {"route": "/allowed", "tokens_out": 3},
+        "step": "step-1",
+        "tokens_out": 3,
     }
+    assert "person@example.com" not in str(attributes)
     assert "raw-authorization" not in str(attributes)
     assert "raw-customer" not in str(attributes)
     assert "raw-secret" not in str(attributes)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("trace_id", "raw-customer-text"),
+        ("span_id", "sk-live-rawSecret123"),
+        ("parent_id", "raw customer"),
+        ("kind", "raw customer"),
+        ("status", "raw-customer-text"),
+        ("name", "raw customer text"),
+        ("name", "raw-customer-text"),
+        ("redaction_state", "raw-customer-text"),
+        ("elapsed_ms", -0.1),
+        ("elapsed_ms", float("nan")),
+        ("elapsed_ms", float("inf")),
+        ("elapsed_ms", True),
+    ],
+)
+def test_invalid_envelope_metadata_rejects_batch_before_persistence(
+    engine, field: str, value
+) -> None:
+    identity = _identity()
+    clock = FakeClock(datetime(2026, 1, 1, tzinfo=timezone.utc))
+    marker = "raw-customer-text"
+    span = _span(
+        "root",
+        trace_id=f"invalid-{uuid4().hex}",
+        kind="request",
+        payload={"text": marker},
+        payload_approved=True,
+    )
+    span[field] = value
+
+    with Session(engine) as session:
+        with pytest.raises(APIError) as caught:
+            with session.begin():
+                ingest_trace_batch(session, identity, [span], clock=clock)
+
+    assert caught.value.status_code == 422
+    assert caught.value.code == "validation_error"
+    assert marker not in str(caught.value)
+    if isinstance(value, str):
+        assert value not in str(caught.value)
+    with Session(engine) as session:
+        for model in (Span, Trace, Fixture):
+            count = session.scalar(
+                select(func.count())
+                .select_from(model)
+                .where(model.tenant_id == identity.tenant_id)
+            )
+            assert count == 0
+
+
+def test_invalid_allowed_attribute_values_are_dropped_and_counted(engine) -> None:
+    identity = _identity("tenant-a", "ingest")
+    clock = FakeClock(datetime(2026, 1, 1, tzinfo=timezone.utc))
+    trace_id = f"invalid-attributes-{uuid4().hex}"
+    marker = "raw-customer-text"
+    secret = "sk-live-rawSecret123"
+    invalid = {
+        "route": f"/ask/{marker}",
+        "step": secret,
+        "model": marker,
+        "provider_revision": "free form",
+        "tokens_in": -1,
+        "tokens_out": float("nan"),
+        "cost": float("inf"),
+        "app_revision": marker,
+        "pseudonymous_actor_id": True,
+    }
+
+    result = _ingest(
+        engine,
+        identity,
+        [_span("root", trace_id=trace_id, kind="request", attributes=invalid)],
+        clock,
+    )
+
+    assert result.accepted == 1
+    assert result.dropped_attributes == len(invalid)
+    detail = _detail(engine, identity, trace_id, clock)
+    assert detail["spans"][0]["attributes"] == {}
+    assert marker not in str(detail)
+    assert secret not in str(detail)
+
+
+def test_valid_allowed_attribute_shapes_are_preserved(engine) -> None:
+    identity = _identity("tenant-a", "ingest")
+    clock = FakeClock(datetime(2026, 1, 1, tzinfo=timezone.utc))
+    trace_id = f"valid-attributes-{uuid4().hex}"
+    attributes = {
+        "route": "/ask",
+        "step": "step-0001",
+        "model": "model-v1",
+        "provider_revision": "provider-v1",
+        "tokens_in": 12,
+        "tokens_out": 3.5,
+        "cost": 0.0,
+        "app_revision": "app-1",
+        "pseudonymous_actor_id": "actor-1",
+    }
+
+    result = _ingest(
+        engine,
+        identity,
+        [
+            _span(
+                "root",
+                trace_id=trace_id,
+                kind="request",
+                attributes=attributes,
+            )
+        ],
+        clock,
+    )
+
+    assert result.accepted == 1
+    assert result.dropped_attributes == 0
+    detail = _detail(engine, identity, trace_id, clock)
+    assert detail["spans"][0]["attributes"] == attributes
 
 
 def test_service_enforces_thousand_span_batch_cap(engine) -> None:
