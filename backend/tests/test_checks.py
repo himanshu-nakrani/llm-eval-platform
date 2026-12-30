@@ -145,14 +145,16 @@ def test_nuance_checks_fail_closed_and_step_order_localizes_span():
 
 
 def test_sensitive_identifiers_are_omitted_but_critical_checks_still_block():
-    case = _case(forbidden_refs=["raw-customer-output"], allowed_tools=["search"])
+    citation_credential = "case_sk-live-rawSecret123"
+    span_credential = "pk-test-rawSecret123"
+    case = _case(forbidden_refs=[citation_credential], allowed_tools=["search"])
     output = _output(
-        citations=["raw-customer-output"],
+        citations=[citation_credential],
         tool_calls=[
             {
-                "span_id": "sk-live-rawSecret123",
+                "span_id": span_credential,
                 "name": "delete",
-                "arguments": {"query": "raw-customer-output"},
+                "arguments": {"query": citation_credential},
             }
         ],
     )
@@ -161,22 +163,47 @@ def test_sensitive_identifiers_are_omitted_but_critical_checks_still_block():
     assert not _rule(results, "forbidden_tool")["passed"]
     assert _rule(results, "forbidden_citation")["identifiers_withheld"] is True
     assert _rule(results, "forbidden_tool")["identifiers_withheld"] is True
-    assert "sk-live-rawSecret123" not in repr(results)
-    assert "raw-customer-output" not in repr(results)
+    assert citation_credential not in repr(results)
+    assert span_credential not in repr(results)
 
 
 def test_unapproved_output_withholds_even_shape_valid_identifiers():
-    case = _case(forbidden_refs=["policy-v2"], allowed_tools=["search"])
+    case = _case(forbidden_refs=["raw-customer-output"], allowed_tools=["search"])
     output = _output(
-        citations=["policy-v2"],
-        tool_calls=[{"span_id": "span-bad", "name": "delete", "arguments": {}}],
+        citations=["raw-customer-output"],
+        tool_calls=[{"span_id": "get_customer", "name": "delete", "arguments": {}}],
     )
     results = run_deterministic_checks(case, output, identifiers_withheld=True)
     assert not _rule(results, "forbidden_citation")["passed"]
     assert not _rule(results, "forbidden_tool")["passed"]
     assert all(result["identifiers_withheld"] is True for result in results)
-    assert "span-bad" not in repr(results)
-    assert "policy-v2" not in repr(results)
+    assert "get_customer" not in repr(results)
+    assert "raw-customer-output" not in repr(results)
+
+
+def test_ordinary_tool_names_and_span_identifiers_are_preserved():
+    case = _case(
+        allowed_tools=["get_customer", "rotate_api_key"],
+        expected_tool_calls=["get_customer", "rotate_api_key"],
+    )
+    output = _output(
+        tool_calls=[
+            {"span_id": "get_customer", "name": "rotate_api_key", "arguments": {}},
+            {"span_id": "rotate_api_key", "name": "get_customer", "arguments": {}},
+        ]
+    )
+
+    results = run_deterministic_checks(case, output)
+
+    assert _rule(results, "forbidden_tool")["passed"]
+    divergence = _rule(results, "expected_tool_calls")
+    assert not divergence["passed"]
+    assert divergence["evidence"]["first_divergence"] == {
+        "index": 0,
+        "span_id": "get_customer",
+        "reason": "tool_name",
+    }
+    assert divergence["example_span_ids"] == ["get_customer"]
 
 
 def test_missing_output_is_incomplete_not_a_pass():

@@ -433,7 +433,7 @@ def test_security_pin_contracts_reject_arbitrary_fixtures_and_credentials():
         "https://user@example.test/evaluate",
         "https://example.test/evaluate?api_key=sk-live-rawSecret123",
         "https://example.test/evaluate#access_token=rawSecret123",
-        "https://example.test/raw-customer-output",
+        "https://example.test/sk-live-rawSecret123",
     ):
         with pytest.raises(ValidationError):
             ArmPin.model_validate({**base, "adapter": {"type": "http", "url": url}})
@@ -488,6 +488,42 @@ def test_security_pin_contracts_reject_arbitrary_fixtures_and_credentials():
     )
     assert withheld["identifiers_withheld"] is True
     assert "sk-live-rawSecret123" not in repr(withheld)
+
+
+def test_ordinary_url_and_tool_metadata_is_preserved():
+    base = {
+        "app_revision": "app",
+        "prompt_revision": "prompt",
+        "model": "model",
+        "provider_revision": "provider",
+    }
+    for url in (
+        "https://api.example.com/api/v1",
+        "https://example.com/api",
+        "https://example.test/raw-customer-output",
+    ):
+        pin = ArmPin.model_validate(
+            {**base, "adapter": {"type": "http", "url": url}}
+        )
+        assert pin.adapter.url == url
+
+    metadata = service._metadata_tool_calls(
+        [
+            {"span_id": "span-1", "name": "get_customer", "arguments": {}},
+            {"span_id": "span-2", "name": "rotate_api_key", "arguments": {}},
+            {
+                "span_id": "case_sk-live-rawSecret123",
+                "name": "pk-test-rawSecret123",
+                "arguments": {},
+            },
+        ]
+    )
+    assert [(item.get("span_id"), item.get("name")) for item in metadata[:2]] == [
+        ("span-1", "get_customer"),
+        ("span-2", "rotate_api_key"),
+    ]
+    assert "case_sk-live-rawSecret123" not in repr(metadata)
+    assert "pk-test-rawSecret123" not in repr(metadata)
 
 
 def test_tool_fixture_refs_are_governed_and_tenant_scoped(engine):

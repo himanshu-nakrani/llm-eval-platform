@@ -431,13 +431,13 @@ def test_cross_tenant_detail_is_404_and_dedupe_is_tenant_scoped(trace_env, engin
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("trace_id", "sk-live-rawSecret123"),
-        ("span_id", "raw-customer-text"),
+        ("trace_id", "case_sk-live-rawSecret123"),
+        ("span_id", "pk-test-rawSecret123"),
         ("parent_id", "raw customer"),
         ("kind", "raw customer"),
-        ("status", "raw-customer-text"),
+        ("status", "sk-test-rawSecret123"),
         ("name", "raw customer text"),
-        ("name", "raw-customer-text"),
+        ("name", "pk-live-rawSecret123"),
     ],
 )
 def test_ingest_only_invalid_envelope_metadata_never_leaks(
@@ -476,7 +476,7 @@ def test_ingest_only_raw_route_and_attribute_values_are_dropped_without_leaks(
 ) -> None:
     client, _ = trace_env
     caplog.set_level(logging.DEBUG)
-    marker = f"raw-customer-{uuid4().hex}"
+    marker = f"pk-test-{uuid4().hex}"
     secret = "sk-live-rawSecret123"
     trace_id = f"safe-{uuid4().hex}"
     invalid = {

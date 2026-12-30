@@ -104,16 +104,40 @@ def test_acronym_and_camel_case_keys_follow_the_same_privacy_rules() -> None:
     assert result.dropped_fields == 1
 
 
-def test_sensitive_text_detection_preserves_opaque_metadata() -> None:
-    for value in ("case_042", "case-1", "span_request", "policy-v3", "access", "/ask"):
+def test_sensitive_text_detection_uses_patterns_instead_of_word_lists() -> None:
+    for value in (
+        "case_042",
+        "case-1",
+        "span_request",
+        "policy-v3",
+        "access",
+        "/ask",
+        "api",
+        "auth",
+        "customer",
+        "raw",
+        "pii",
+        "confidential",
+        "raw-customer-output",
+        "session-token-value",
+        "https://api.example.com/api/v1",
+        "https://example.com/api",
+        "/api/v1",
+        "/auth/callback",
+        "get_customer",
+        "rotate_api_key",
+        "customer_support",
+        "pii_leakage",
+    ):
         assert not contains_sensitive_text(value), value
     for value in (
-        "raw-customer-output",
+        "case_sk-live-rawSecret123",
         "sk-live-rawSecret123",
         "api_key=raw-string-key",
         "person@example.com",
         "Bearer abcdef123456",
-        "session-token-value",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signature",
+        "https://user:password@example.com/api",
     ):
         assert contains_sensitive_text(value), value
 

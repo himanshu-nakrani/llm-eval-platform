@@ -346,14 +346,14 @@ def test_attribute_allowlist_drop_counts_and_second_pass(engine) -> None:
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("trace_id", "raw-customer-text"),
-        ("span_id", "sk-live-rawSecret123"),
+        ("trace_id", "case_sk-live-rawSecret123"),
+        ("span_id", "pk-test-rawSecret123"),
         ("parent_id", "raw customer"),
         ("kind", "raw customer"),
-        ("status", "raw-customer-text"),
+        ("status", "sk-test-rawSecret123"),
         ("name", "raw customer text"),
-        ("name", "raw-customer-text"),
-        ("redaction_state", "raw-customer-text"),
+        ("name", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signature"),
+        ("redaction_state", "pk-live-rawSecret123"),
         ("elapsed_ms", -0.1),
         ("elapsed_ms", float("nan")),
         ("elapsed_ms", float("inf")),
@@ -399,7 +399,7 @@ def test_invalid_allowed_attribute_values_are_dropped_and_counted(engine) -> Non
     identity = _identity("tenant-a", "ingest")
     clock = FakeClock(datetime(2026, 1, 1, tzinfo=timezone.utc))
     trace_id = f"invalid-attributes-{uuid4().hex}"
-    marker = "raw-customer-text"
+    marker = "pk-test-rawSecret123"
     secret = "sk-live-rawSecret123"
     invalid = {
         "route": f"/ask/{marker}",
@@ -462,6 +462,25 @@ def test_valid_allowed_attribute_shapes_are_preserved(engine) -> None:
     assert result.dropped_attributes == 0
     detail = _detail(engine, identity, trace_id, clock)
     assert detail["spans"][0]["attributes"] == attributes
+
+
+@pytest.mark.parametrize("route", ["/api/v1", "/auth/callback"])
+def test_ordinary_route_paths_are_valid_attributes(engine, route: str) -> None:
+    identity = _identity("tenant-a", "ingest")
+    clock = FakeClock(datetime(2026, 1, 1, tzinfo=timezone.utc))
+    trace_id = f"ordinary-route-{uuid4().hex}"
+
+    result = _ingest(
+        engine,
+        identity,
+        [_span("root", trace_id=trace_id, attributes={"route": route})],
+        clock,
+    )
+
+    assert result.accepted == 1
+    assert result.dropped_attributes == 0
+    detail = _detail(engine, identity, trace_id, clock)
+    assert detail["spans"][0]["attributes"] == {"route": route}
 
 
 def test_service_enforces_thousand_span_batch_cap(engine) -> None:

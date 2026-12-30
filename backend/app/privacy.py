@@ -163,7 +163,7 @@ _SENSITIVE_ASSIGNMENT = re.compile(
     re.IGNORECASE,
 )
 _RAW_API_KEY = re.compile(
-    r"\b(?:sk|pk)(?:[_-](?:live|test))?[_-][A-Za-z0-9][A-Za-z0-9_-]{2,}\b",
+    r"(?<![A-Za-z0-9])(?:sk|pk)(?:[_-](?:live|test))?[_-][A-Za-z0-9][A-Za-z0-9_-]{2,}(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _JWT = re.compile(
@@ -240,48 +240,17 @@ def sanitize_sensitive_data(content: Any) -> SanitizationResult:
     )
 
 
-_SENSITIVE_TEXT_PARTS = frozenset(
-    {
-        "api",
-        "apikey",
-        "auth",
-        "authentication",
-        "authorization",
-        "bearer",
-        "cookie",
-        "credential",
-        "credentials",
-        "customer",
-        "header",
-        "headers",
-        "jwt",
-        "key",
-        "pk",
-        "password",
-        "passwd",
-        "private",
-        "raw",
-        "secret",
-        "session",
-        "sk",
-        "token",
-    }
-)
-
-
 def contains_sensitive_text(value: Any) -> bool:
-    """Return whether an identifier/metadata value needs governance review.
+    """Return whether a string contains a credential or email pattern.
 
-    Character-shape checks alone cannot establish that an adapter-supplied
-    value is opaque. Combine normalized sensitive-token detection with the
-    same credential/email patterns used by the recursive sanitizer.
+    This is deliberately not an arbitrary-text sensitivity classifier:
+    ordinary words, including words used in URLs, routes, tool names, and
+    categories, do not make a value sensitive on their own. Callers retain
+    their separate opaque-shape and payload-governance rules.
     """
 
     if not isinstance(value, str) or not value:
         return False
-    parts = set(_normalize_key(value).split("_"))
-    if parts & _SENSITIVE_TEXT_PARTS:
-        return True
     _, changed = _redact_string(value)
     return changed
 

@@ -3,57 +3,113 @@ from __future__ import annotations
 from collections.abc import Iterator
 import os
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
-from sqlalchemy.engine import Engine
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.engine import Engine, URL, make_url
 from sqlalchemy.orm import Session
+from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.config import get_settings
 from app.models import Decision
 
 
-_MIGRATION_URL = os.environ.get(
-    "LLM_EVAL_MIGRATION_DATABASE_URL",
-    "postgresql+psycopg://llm_eval:llm_eval@localhost:5432/llm_eval_sec_eval_migration",
-)
 _BACKEND = Path(__file__).parents[1]
+
+
+def _base_migration_url() -> URL:
+    raw_url = os.environ.get("LLM_EVAL_TEST_DATABASE_URL")
+    if raw_url is None or not raw_url.strip():
+        raise pytest.UsageError(
+            "LLM_EVAL_TEST_DATABASE_URL is required for migration tests; "
+            "set it to a PostgreSQL URL for a disposable test database"
+        )
+    return make_url(raw_url)
+
+
+def _public_schema_snapshot(connection) -> set[tuple[str, ...]]:
+    rows = connection.execute(
+        text(
+            """
+            SELECT 'schema', n.oid::text, n.nspname, pg_get_userbyid(n.nspowner)
+            FROM pg_namespace AS n
+            WHERE n.nspname = 'public'
+            UNION ALL
+            SELECT 'relation', c.oid::text, c.relname, pg_get_userbyid(c.relowner)
+            FROM pg_class AS c
+            JOIN pg_namespace AS n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public'
+            """
+        )
+    )
+    return {tuple(row) for row in rows}
 
 
 @pytest.fixture
 def migration_engine(monkeypatch: pytest.MonkeyPatch) -> Iterator[Engine]:
-    engine = create_engine(_MIGRATION_URL, pool_pre_ping=True)
+    base_url = _base_migration_url()
+    schema_name = f"eval_migration_{uuid4().hex}"
+    admin_engine = create_engine(base_url, pool_pre_ping=True)
+    engine: Engine | None = None
+    schema_created = False
     try:
-        with engine.connect():
-            pass
-    except SQLAlchemyError:
-        engine.dispose()
-        pytest.skip("PostgreSQL migration test database is unavailable")
+        with admin_engine.begin() as connection:
+            public_schema_before = _public_schema_snapshot(connection)
+            connection.execute(CreateSchema(schema_name))
+        schema_created = True
 
-    monkeypatch.setenv("DATABASE_URL", _MIGRATION_URL)
-    monkeypatch.setenv("LLM_EVAL_TEST_DATABASE_URL", _MIGRATION_URL)
-    get_settings.cache_clear()
-    with engine.begin() as connection:
-        connection.execute(text("DROP SCHEMA public CASCADE"))
-        connection.execute(text("CREATE SCHEMA public"))
-    try:
+        derived_url = base_url.set(
+            query={**base_url.query, "options": f"-csearch_path={schema_name}"}
+        )
+        derived_url_string = derived_url.render_as_string(hide_password=False)
+        engine = create_engine(derived_url, pool_pre_ping=True)
+        monkeypatch.setenv("DATABASE_URL", derived_url_string)
+        monkeypatch.setenv("LLM_EVAL_TEST_DATABASE_URL", derived_url_string)
+        get_settings.cache_clear()
+        with engine.connect() as connection:
+            current_schema = connection.execute(text("SELECT current_schema()")).scalar_one()
+            assert current_schema == schema_name
         yield engine
     finally:
-        with engine.begin() as connection:
-            connection.execute(text("DROP SCHEMA public CASCADE"))
-            connection.execute(text("CREATE SCHEMA public"))
-        get_settings.cache_clear()
-        engine.dispose()
+        try:
+            if schema_created:
+                with admin_engine.begin() as connection:
+                    connection.execute(DropSchema(schema_name, cascade=True))
+                with admin_engine.connect() as connection:
+                    schema_exists = connection.execute(
+                        text(
+                            "SELECT EXISTS ("
+                            "SELECT 1 FROM pg_namespace WHERE nspname = :schema_name"
+                            ")"
+                        ),
+                        {"schema_name": schema_name},
+                    ).scalar_one()
+                    assert schema_exists is False
+                    assert _public_schema_snapshot(connection) == public_schema_before
+        finally:
+            if engine is not None:
+                engine.dispose()
+            admin_engine.dispose()
+            get_settings.cache_clear()
 
 
-def _alembic_config() -> Config:
+def _alembic_config(database_url: URL) -> Config:
     config = Config(str(_BACKEND / "alembic.ini"))
     config.set_main_option("script_location", str(_BACKEND / "alembic"))
-    config.set_main_option("sqlalchemy.url", _MIGRATION_URL.replace("%", "%%"))
+    config.set_main_option(
+        "sqlalchemy.url",
+        database_url.render_as_string(hide_password=False).replace("%", "%%"),
+    )
     return config
+
+
+def test_migration_url_requires_explicit_test_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LLM_EVAL_TEST_DATABASE_URL", raising=False)
+    with pytest.raises(pytest.UsageError, match="LLM_EVAL_TEST_DATABASE_URL"):
+        _base_migration_url()
 
 
 def _seed_run(connection, run_id: str, creator: str) -> None:
@@ -100,7 +156,7 @@ def _seed_run(connection, run_id: str, creator: str) -> None:
 def test_decision_initiator_upgrade_backfill_default_and_downgrade(
     migration_engine: Engine,
 ) -> None:
-    config = _alembic_config()
+    config = _alembic_config(migration_engine.url)
     command.upgrade(config, "0002_decision_actor")
     with migration_engine.begin() as connection:
         _seed_run(connection, "run-1", "owner-1")

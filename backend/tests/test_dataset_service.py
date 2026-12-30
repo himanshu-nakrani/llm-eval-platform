@@ -283,16 +283,16 @@ def test_invalid_or_unapproved_cases_never_reach_persistence(
 @pytest.mark.parametrize(
     ("overrides", "rejected"),
     [
-        ({"id": "raw-customer-output"}, "raw-customer-output"),
-        ({"id": "case_raw-customer-output"}, "case_raw-customer-output"),
-        ({"category": "customer"}, "customer"),
-        ({"permitted_refs": ["raw-customer-output"]}, "raw-customer-output"),
+        ({"id": "case_sk-live-rawSecret123"}, "sk-live-rawSecret123"),
+        ({"id": "case_pk-test-rawSecret123"}, "pk-test-rawSecret123"),
+        ({"category": "sk-live-rawsecret123"}, "sk-live-rawsecret123"),
+        ({"permitted_refs": ["pk-test-rawSecret123"]}, "pk-test-rawSecret123"),
         ({"permitted_refs": ["sk-live-rawSecret123"]}, "sk-live-rawSecret123"),
-        ({"expected": {"required_refs": ["customer-ref"]}}, "customer-ref"),
+        ({"expected": {"required_refs": ["pk-test-rawSecret123"]}}, "pk-test-rawSecret123"),
         ({"expected": {"forbidden_refs": ["sk-live-rawSecret123"]}}, "sk-live-rawSecret123"),
-        ({"expected": {"allowed_tools": ["raw-tool"]}}, "raw-tool"),
-        ({"expected": {"forbidden_tools": ["customer-tool"]}}, "customer-tool"),
-        ({"expected": {"expected_tool_calls": ["raw-customer-output"]}}, "raw-customer-output"),
+        ({"expected": {"allowed_tools": ["sk-live-rawSecret123"]}}, "sk-live-rawSecret123"),
+        ({"expected": {"forbidden_tools": ["pk-test-rawSecret123"]}}, "pk-test-rawSecret123"),
+        ({"expected": {"expected_tool_calls": ["sk-live-rawSecret123"]}}, "sk-live-rawSecret123"),
         (
             {"expected": {"expected_tool_calls": [{"name": "sk-live-rawSecret123"}]}},
             "sk-live-rawSecret123",
@@ -301,11 +301,11 @@ def test_invalid_or_unapproved_cases_never_reach_persistence(
             {
                 "expected": {
                     "expected_tool_calls": [
-                        {"name": "search", "span_id": "case_raw-customer-output"}
+                        {"name": "search", "span_id": "pk-test-rawSecret123"}
                     ]
                 }
             },
-            "case_raw-customer-output",
+            "pk-test-rawSecret123",
         ),
     ],
 )
@@ -393,6 +393,48 @@ def test_valid_case_and_expected_identifiers_are_preserved(engine, tenant_factor
     assert cases[0].category == "policy-v3"
     assert cases[0].permitted_refs == ["policy-v3", "sha256:abc"]
     assert cases[0].expected == case["expected"]
+
+
+def test_ordinary_word_metadata_is_preserved(engine, tenant_factory) -> None:
+    tenant_id = tenant_factory()
+    _create_dataset(engine, tenant_id)
+    cases = [
+        _case(
+            "case_customer_support",
+            category="customer_support",
+            permitted_refs=["raw-customer-output", "customer-ref"],
+            expected={
+                "required_refs": ["customer-ref"],
+                "allowed_tools": ["get_customer", "rotate_api_key", "raw-tool"],
+                "forbidden_tools": ["customer-tool"],
+                "expected_tool_calls": [
+                    "get_customer",
+                    {
+                        "name": "rotate_api_key",
+                        "span_id": "case_raw-customer-output",
+                    },
+                ],
+            },
+        ),
+        _case("case_raw-customer-output", category="pii_leakage"),
+    ]
+
+    result = _create_revision(engine, tenant_id, cases)
+
+    assert result.record.case_count == 2
+    _, stored_cases, dataset = _manifest_rows(engine, tenant_id)
+    assert dataset.current_revision == 1
+    assert {case.category for case in stored_cases} == {
+        "customer_support",
+        "pii_leakage",
+    }
+    by_id = {case.id: case for case in stored_cases}
+    assert by_id["case_customer_support"].permitted_refs == [
+        "raw-customer-output",
+        "customer-ref",
+    ]
+    assert by_id["case_customer_support"].expected == cases[0]["expected"]
+    assert "case_raw-customer-output" in by_id
 
 
 def test_unapproved_raw_content_is_not_persisted_or_echoed(engine, tenant_factory) -> None:

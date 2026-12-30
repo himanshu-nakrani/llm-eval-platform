@@ -341,23 +341,26 @@ def test_sensitive_identifier_metadata_is_rejected_without_echo_or_writes(
     env = route_env
     _create_dataset(env)
     attempts = [
-        (_case("raw-customer-output"), "raw-customer-output"),
-        (_case("case_raw-customer-output"), "case_raw-customer-output"),
-        (_case(category="customer"), "customer"),
-        (_case(permitted_refs=["raw-customer-output"]), "raw-customer-output"),
+        (_case("case_sk-live-rawSecret123"), "sk-live-rawSecret123"),
+        (_case("case_pk-test-rawSecret123"), "pk-test-rawSecret123"),
+        (_case(category="sk-live-rawsecret123"), "sk-live-rawsecret123"),
+        (_case(permitted_refs=["pk-test-rawSecret123"]), "pk-test-rawSecret123"),
         (_case(permitted_refs=["sk-live-rawSecret123"]), "sk-live-rawSecret123"),
-        (_case(expected={"required_refs": ["customer-ref"]}), "customer-ref"),
+        (
+            _case(expected={"required_refs": ["pk-test-rawSecret123"]}),
+            "pk-test-rawSecret123",
+        ),
         (_case(expected={"forbidden_refs": ["sk-live-rawSecret123"]}), "sk-live-rawSecret123"),
-        (_case(expected={"allowed_tools": ["raw-tool"]}), "raw-tool"),
+        (_case(expected={"allowed_tools": ["sk-live-rawSecret123"]}), "sk-live-rawSecret123"),
         (
             _case(
                 expected={
                     "expected_tool_calls": [
-                        {"name": "search", "span_id": "case_raw-customer-output"}
+                        {"name": "search", "span_id": "pk-test-rawSecret123"}
                     ]
                 }
             ),
-            "case_raw-customer-output",
+            "pk-test-rawSecret123",
         ),
     ]
     for case, rejected in attempts:
@@ -386,16 +389,20 @@ def test_sensitive_identifier_metadata_is_rejected_without_echo_or_writes(
         [
             _case(
                 "case_042",
+                category="customer_support",
                 expected={
                     "required_refs": ["policy-v3"],
                     "forbidden_refs": ["policy-v2"],
-                    "allowed_tools": ["search"],
+                    "allowed_tools": ["search", "get_customer", "rotate_api_key"],
                     "expected_tool_calls": [
-                        {"name": "search", "span_id": "span_request"}
+                        {"name": "search", "span_id": "span_request"},
+                        {"name": "get_customer", "span_id": "span_customer"},
+                        {"name": "rotate_api_key", "span_id": "span_rotation"},
                     ],
                 },
-                permitted_refs=["policy-v3"],
-            )
+                permitted_refs=["policy-v3", "raw-customer-output"],
+            ),
+            _case("case_raw-customer-output", category="pii_leakage"),
         ],
     )
     assert valid.status_code == 201, valid.text
