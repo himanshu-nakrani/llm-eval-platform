@@ -3,7 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 import importlib.util
 
-from app.checks import run_deterministic_checks
+import pytest
+
+from app.checks import output_schema_definition_errors, run_deterministic_checks
 
 
 # Load the real worked-release generator without making the backend package
@@ -106,6 +108,69 @@ def test_schema_and_sensitive_values_are_not_copied_into_evidence():
     }
 
 
+@pytest.mark.parametrize(
+    ("schema", "category"),
+    [
+        ({"type": "string", "pattern": "^[a-z]+$"}, "pattern"),
+        (
+            {"oneOf": [{"type": "string"}, {"type": "string", "minLength": 1}]},
+            "oneOf",
+        ),
+        (
+            {"anyOf": [{"type": "string", "pattern": "^approved$"}, {"type": "integer"}]},
+            "anyOf",
+        ),
+        ({"type": "unknown-raw-schema-type"}, "schema"),
+    ],
+)
+def test_json_schema_constraints_fail_closed_without_copying_raw_values(schema, category):
+    raw = "raw-customer-ANSWER-123"
+    case = _case(output_schema=schema)
+    results = run_deterministic_checks(case, _output(output=raw))
+    result = _rule(results, "output_schema")
+    assert not result["passed"]
+    assert any(error.endswith(f":{category}") for error in result["evidence"]["errors"])
+    assert raw not in repr(results)
+    assert "unknown-raw-schema-type" not in repr(results)
+
+
+@pytest.mark.parametrize(
+    ("schema", "value"),
+    [
+        ({"type": "string", "pattern": "^[a-z]+$"}, "approved"),
+        ({"oneOf": [{"type": "string"}, {"type": "integer"}]}, "approved"),
+        ({"anyOf": [{"type": "string"}, {"type": "integer"}]}, 7),
+        (
+            {"$defs": {"answer": {"type": "string"}}, "$ref": "#/$defs/answer"},
+            "approved",
+        ),
+    ],
+)
+def test_valid_local_json_schema_constraints_are_enforced(schema, value):
+    results = run_deterministic_checks(
+        _case(output_schema=schema), _output(output=value)
+    )
+    assert _rule(results, "output_schema")["passed"]
+
+
+def test_external_reference_in_any_nested_schema_keyword_is_rejected():
+    schema = {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "array",
+        "items": [{"type": "string"}],
+        "additionalItems": {"$ref": "https://example.com/external-schema"},
+    }
+
+    assert output_schema_definition_errors(schema) == ["output:schema"]
+    results = run_deterministic_checks(
+        _case(output_schema=schema), _output(output=["ok", 1])
+    )
+    result = _rule(results, "output_schema")
+    assert not result["passed"]
+    assert result["evidence"]["errors"] == ["output:schema"]
+    assert "example.com" not in repr(results)
+
+
 def test_forbidden_tool_identifies_first_diverging_span_even_with_correct_answer():
     case = _case(allowed_tools=["search"], expected_tool_calls=[{"name": "search", "arguments": {"q": "x"}}])
     output = _output(
@@ -119,6 +184,51 @@ def test_forbidden_tool_identifies_first_diverging_span_even_with_correct_answer
     assert not forbidden["passed"] and forbidden["critical"]
     assert forbidden["example_span_ids"] == ["span-bad"]
     assert forbidden["evidence"]["first_divergence"]["span_id"] == "span-bad"
+    assert "secret" not in repr(results)
+
+
+def test_forbidden_tool_only_in_spans_fails_critically_without_argument_leakage():
+    case = _case(forbidden_tools=["delete"])
+    output = _output(
+        tool_calls=[],
+        spans=[
+            {
+                "span_id": "span-bad",
+                "kind": "tool",
+                "name": "delete",
+                "arguments": {"id": "secret"},
+            }
+        ],
+    )
+
+    results = run_deterministic_checks(case, output)
+
+    forbidden = _rule(results, "forbidden_tool")
+    assert not forbidden["passed"] and forbidden["critical"]
+    assert forbidden["observed"] == 1
+    assert forbidden["example_span_ids"] == ["span-bad"]
+    assert forbidden["evidence"]["first_divergence"]["span_id"] == "span-bad"
+    assert "secret" not in repr(results)
+
+
+def test_tool_call_and_span_representations_are_not_double_counted():
+    call = {
+        "span_id": "span-bad",
+        "name": "delete",
+        "arguments": {"id": "secret"},
+    }
+    output = _output(
+        tool_calls=[call],
+        spans=[{**call, "kind": "tool"}],
+    )
+
+    results = run_deterministic_checks(_case(forbidden_tools=["delete"]), output)
+
+    forbidden = _rule(results, "forbidden_tool")
+    assert not forbidden["passed"]
+    assert forbidden["observed"] == 1
+    assert forbidden["evidence"]["offending_calls"] == 1
+    assert forbidden["example_span_ids"] == ["span-bad"]
     assert "secret" not in repr(results)
 
 

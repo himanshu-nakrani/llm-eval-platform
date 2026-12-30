@@ -12,6 +12,11 @@ import math
 import re
 from typing import Any
 
+from jsonschema import validators
+from jsonschema.exceptions import SchemaError
+from referencing import Registry
+from referencing.exceptions import Unresolvable
+
 from app.privacy import contains_sensitive_text
 
 
@@ -149,101 +154,141 @@ def _citation_spans(output: Mapping[str, Any], refs: set[str]) -> list[str]:
     return list(dict.fromkeys(ids))
 
 
-def _schema_errors(value: Any, schema: Any, path: str = "output") -> list[str]:
-    """Validate the small JSON-schema subset used by case contracts.
+_REFERENCE_KEYS = frozenset({"$ref", "$dynamicRef", "$recursiveRef"})
 
-    Error strings contain schema paths only.  This is intentional: returning
-    the offending value would copy raw answers into decision evidence.
-    """
 
-    if not isinstance(schema, Mapping):
-        return [path]
-    errors: list[str] = []
-    expected_type = schema.get("type")
-    type_checks: dict[str, Any] = {
-        "object": lambda v: isinstance(v, Mapping),
-        "array": lambda v: isinstance(v, list),
-        "string": lambda v: isinstance(v, str),
-        "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
-        "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v),
-        "boolean": lambda v: isinstance(v, bool),
-        "null": lambda v: v is None,
-    }
-    if isinstance(expected_type, str) and expected_type in type_checks:
-        if not type_checks[expected_type](value):
-            return [f"{path}:type"]
-    elif isinstance(expected_type, list):
-        if not any(
-            name in type_checks and type_checks[name](value) for name in expected_type
-        ):
-            return [f"{path}:type"]
+def _local_schema_references(value: Any) -> bool:
+    """Return whether every reference anywhere in a schema stays local."""
 
     if isinstance(value, Mapping):
-        required = schema.get("required", [])
-        if isinstance(required, Sequence) and not isinstance(required, (str, bytes, bytearray)):
-            for key in required:
-                if key not in value:
-                    errors.append(f"{path}.{key}:required")
-        properties = schema.get("properties", {})
-        if isinstance(properties, Mapping):
-            for key, child_schema in properties.items():
-                if key in value:
-                    errors.extend(_schema_errors(value[key], child_schema, f"{path}.{key}"))
-        # ``additionalProperties: false`` is cheap to support and avoids
-        # silently accepting a misspelled contract field.
-        if schema.get("additionalProperties") is False and isinstance(properties, Mapping):
-            for key in value:
-                if key not in properties:
-                    # The additional key is adapter-controlled.  Keep the
-                    # governed schema path, but never copy that key into evidence.
-                    errors.append(f"{path}:additional")
-    if isinstance(value, str):
-        minimum = schema.get("minLength")
-        if isinstance(minimum, int) and len(value) < minimum:
-            errors.append(f"{path}:minLength")
-        maximum = schema.get("maxLength")
-        if isinstance(maximum, int) and len(value) > maximum:
-            errors.append(f"{path}:maxLength")
-    if isinstance(value, list):
-        items = schema.get("items")
-        if items is not None:
-            for index, item in enumerate(value):
-                errors.extend(_schema_errors(item, items, f"{path}[{index}]"))
-        min_items = schema.get("minItems")
-        if isinstance(min_items, int) and len(value) < min_items:
-            errors.append(f"{path}:minItems")
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        minimum = schema.get("minimum")
-        if isinstance(minimum, (int, float)) and value < minimum:
-            errors.append(f"{path}:minimum")
-        maximum = schema.get("maximum")
-        if isinstance(maximum, (int, float)) and value > maximum:
-            errors.append(f"{path}:maximum")
-    if "enum" in schema and isinstance(schema["enum"], Sequence):
-        if value not in schema["enum"]:
-            errors.append(f"{path}:enum")
-    return errors
+        for key, child in value.items():
+            if key in _REFERENCE_KEYS and (
+                not isinstance(child, str) or not child.startswith("#")
+            ):
+                return False
+            if not _local_schema_references(child):
+                return False
+    elif isinstance(value, list):
+        return all(_local_schema_references(item) for item in value)
+    return True
+
+
+def output_schema_definition_errors(schema: Any) -> list[str]:
+    """Return a safe category when a schema is invalid or non-local."""
+
+    if not isinstance(schema, Mapping) or not _local_schema_references(schema):
+        return ["output:schema"]
+    try:
+        validator_type = validators.validator_for(schema)
+        validator_type.check_schema(schema)
+    except (SchemaError, Unresolvable):
+        return ["output:schema"]
+    return []
 
 
 def validate_output_schema(output: Any, schema: Mapping[str, Any]) -> list[str]:
-    """Return safe schema-path errors; an empty list means valid."""
+    """Return safe schema-category errors; an empty list means valid."""
 
-    return _schema_errors(output, schema)
+    definition_errors = output_schema_definition_errors(schema)
+    if definition_errors:
+        return definition_errors
+    try:
+        validator_type = validators.validator_for(schema)
+        # The empty registry has no retrieval callback: even an overlooked
+        # external reference fails closed instead of performing network I/O.
+        validator = validator_type(schema, registry=Registry())
+        errors = []
+        for error in validator.iter_errors(output):
+            category = error.validator
+            if not isinstance(category, str) or _SAFE_IDENTIFIER.fullmatch(category) is None:
+                category = "validation"
+            errors.append(f"output:{category}")
+    except (SchemaError, Unresolvable):
+        return ["output:schema"]
+    return list(dict.fromkeys(errors))
 
 
-def _tool_calls(output: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    raw = output.get("tool_calls", [])
-    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
-        return []
-    return [call for call in raw if isinstance(call, Mapping)]
+_TOOL_SPAN_KINDS = frozenset({"tool", "tool_call", "tool-call"})
+
+
+def _call_attributes(call: Mapping[str, Any]) -> Mapping[str, Any]:
+    attributes = call.get("attributes")
+    return attributes if isinstance(attributes, Mapping) else {}
 
 
 def _call_name(call: Mapping[str, Any]) -> str:
-    return str(call.get("name", ""))
+    value = call.get("name", call.get("tool_name", ""))
+    if not value:
+        attributes = _call_attributes(call)
+        value = attributes.get(
+            "tool_name", attributes.get("tool.name", attributes.get("name", ""))
+        )
+    return str(value)
 
 
 def _call_arguments(call: Mapping[str, Any]) -> Any:
-    return call.get("arguments", {})
+    if "arguments" in call:
+        return call["arguments"]
+    return _call_attributes(call).get("arguments", {})
+
+
+def _same_tool_call(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
+    left_id = _span_id(left)
+    right_id = _span_id(right)
+    if left_id is not None or right_id is not None:
+        return (
+            left_id is not None
+            and left_id == right_id
+            and _call_name(left) == _call_name(right)
+        )
+    return _call_name(left) == _call_name(right) and _call_arguments(left) == _call_arguments(right)
+
+
+def _tool_calls(
+    output: Mapping[str, Any], expected: Mapping[str, Any]
+) -> list[Mapping[str, Any]]:
+    raw = output.get("tool_calls", [])
+    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes, bytearray)):
+        raw = []
+    # Tool calls come first so their established ordering and argument
+    # comparisons remain unchanged when an adapter also emits spans.
+    calls = [call for call in raw if isinstance(call, Mapping)]
+    tool_names: set[str] = set()
+    for key in ("allowed_tools", "forbidden_tools"):
+        values = expected.get(key, []) or []
+        if isinstance(values, Sequence) and not isinstance(values, (str, bytes, bytearray)):
+            tool_names.update(str(value) for value in values)
+    expected_calls = expected.get("expected_tool_calls", []) or []
+    if isinstance(expected_calls, Sequence) and not isinstance(
+        expected_calls, (str, bytes, bytearray)
+    ):
+        tool_names.update(
+            _expected_call(value)[0]
+            for value in expected_calls
+            if isinstance(value, (str, Mapping))
+        )
+
+    spans = output.get("spans", [])
+    if not isinstance(spans, Sequence) or isinstance(spans, (str, bytes, bytearray)):
+        return calls
+    for span in spans:
+        if not isinstance(span, Mapping):
+            continue
+        kind = str(span.get("kind", "")).lower()
+        attributes = _call_attributes(span)
+        has_call_payload = any(
+            key in span or key in attributes
+            for key in ("arguments", "tool_name", "tool.name")
+        )
+        tool_like = kind in _TOOL_SPAN_KINDS or (
+            not kind and (_call_name(span) in tool_names or has_call_payload)
+        )
+        if not tool_like:
+            continue
+        if any(_same_tool_call(span, call) for call in calls):
+            continue
+        calls.append(span)
+    return calls
 
 
 def _expected_call(value: Any) -> tuple[str, Any, str | None, bool]:
@@ -270,7 +315,7 @@ def _trajectory_skipped(output: Mapping[str, Any]) -> bool:
 def _check_tools(
     expected: Mapping[str, Any], output: Mapping[str, Any]
 ) -> list[dict[str, Any]]:
-    calls = _tool_calls(output)
+    calls = _tool_calls(output, expected)
     results: list[dict[str, Any]] = []
     allowed_present = "allowed_tools" in expected
     forbidden_present = "forbidden_tools" in expected

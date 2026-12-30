@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.checks import output_schema_definition_errors
 from app.errors import APIError
 from app.fixture_service import fixture_ref, get_fixture
 from app.models import CaseVersion, Dataset, DatasetRevision, Fixture, Trace
@@ -271,6 +272,13 @@ def _normalize_case(value: CaseInput | Mapping[str, Any]) -> dict[str, Any]:
         )
 
     _validate_expected_identifiers(case.expected)
+    output_schema = case.expected.get("output_schema")
+    if output_schema is not None and output_schema_definition_errors(output_schema):
+        raise APIError(
+            422,
+            "invalid_output_schema",
+            "Expected output schema must be a valid local JSON Schema",
+        )
     permitted_refs = [
         _validated_identifier(
             ref,

@@ -137,6 +137,37 @@ def _manifest_rows(engine, tenant_id: str, dataset_id: str = "dataset"):
         return revisions, cases, dataset
 
 
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": "string", "pattern": "["},
+        {"type": "raw-schema-secret"},
+        {"$ref": "https://example.invalid/raw-schema-secret.json"},
+    ],
+)
+def test_invalid_output_schemas_are_rejected_without_echoing_schema_content(schema) -> None:
+    with pytest.raises(APIError) as caught:
+        manifest_hash_for_cases([_case(expected={"output_schema": schema})])
+
+    assert caught.value.status_code == 422
+    assert caught.value.code == "invalid_output_schema"
+    assert "raw-schema-secret" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": "string", "pattern": "^[a-z]+$"},
+        {"oneOf": [{"type": "string"}, {"type": "integer"}]},
+        {"anyOf": [{"type": "string"}, {"type": "integer"}]},
+        {"$defs": {"answer": {"type": "string"}}, "$ref": "#/$defs/answer"},
+    ],
+)
+def test_valid_local_output_schemas_are_accepted(schema) -> None:
+    manifest_hash = manifest_hash_for_cases([_case(expected={"output_schema": schema})])
+    assert manifest_hash.startswith("sha256:")
+
+
 def test_canonical_manifest_hash_and_monotonic_sequential_revisions(engine, tenant_factory) -> None:
     tenant_id = tenant_factory()
     _create_dataset(engine, tenant_id)
