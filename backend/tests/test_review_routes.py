@@ -186,6 +186,8 @@ def _seed_run(
             example_case_ids=[],
             completed=1,
             expected=1,
+            created_by="system:eval-runner",
+            initiated_by="test",
         )
     )
     session.commit()

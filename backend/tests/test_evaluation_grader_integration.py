@@ -506,6 +506,55 @@ def test_approved_http_output_is_governed_sanitized_and_recoverable(engine, monk
         _cleanup(engine, tenant_id)
 
 
+def test_approved_http_trajectory_keeps_safe_span_and_public_approval(engine, monkeypatch):
+    tenant_id = f"http-approved-trajectory-{uuid4().hex}"
+    case = _small_case()
+    case["expected"]["allowed_tools"] = ["search"]
+    outputs = {arm: _small_outputs() for arm in ("baseline", "candidate")}
+    for arm in ("baseline", "candidate"):
+        outputs[arm]["case-1"]["tool_calls"] = [
+            {"span_id": "span-bad", "name": "delete", "arguments": {"query": "ok"}}
+        ]
+        outputs[arm]["case-1"]["spans"] = [
+            {"span_id": "span-bad", "kind": "tool", "status": "ok"}
+        ]
+    request = _seed(engine, tenant_id, [case], outputs)
+    run_id = _create(
+        engine,
+        tenant_id,
+        service.EvaluationRequest.model_validate(_http_body(request, approved=True)),
+    )
+    adapter_calls = []
+    _mock_adapters(monkeypatch, outputs, adapter_calls)
+    try:
+        result = execute_run(tenant_id, run_id, engine=engine)
+        assert result["decision"] == "blocked"
+        assert result["created_by"] == "system:eval-runner"
+        assert result["initiated_by"] == "test"
+        with Session(engine) as session:
+            detail = get_evaluation_detail(session, tenant_id, run_id)
+            for arm in ("baseline", "candidate"):
+                assert detail[arm]["adapter"]["url"] == f"https://example.test/{arm}"
+                assert detail[arm]["payload_approval"] == {
+                    "approved": True,
+                    "redaction_state": "redacted",
+                }
+                assert detail["cases"][0][arm]["identifiers_withheld"] is False
+                forbidden = next(
+                    check
+                    for check in detail["cases"][0][arm]["checks"]
+                    if check["rule"] == "forbidden_tool"
+                )
+                assert forbidden["example_span_ids"] == ["span-bad"]
+                assert forbidden["evidence"]["first_divergence"]["span_id"] == "span-bad"
+            executions = session.query(CaseExecution).filter_by(tenant_id=tenant_id).all()
+            assert all(row.tool_calls[0]["span_id"] == "span-bad" for row in executions)
+            assert all(row.tool_calls[0]["name"] == "delete" for row in executions)
+            assert all(row.identifiers_withheld is False for row in executions)
+    finally:
+        _cleanup(engine, tenant_id)
+
+
 def test_fixture_recovery_uses_refs_without_second_adapter_call_and_explicit_engine(engine, monkeypatch):
     tenant_id = f"fixture-model-recovery-{uuid4().hex}"
     request = _seed(engine, tenant_id, [_model_case()], _model_outputs("case-1"))

@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 import math
+import re
 from typing import Any
+
+from app.privacy import contains_sensitive_text
 
 
 CRITICAL_RULES = frozenset(
@@ -23,6 +26,10 @@ CRITICAL_RULES = frozenset(
 )
 
 _MISSING = object()
+_SAFE_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$")
+_IDENTIFIER_EVIDENCE_KEYS = frozenset(
+    {"span_id", "span_ids", "example_span_ids", "ref_ids", "missing_ref_ids", "check_names"}
+)
 
 
 def _get(value: Any, key: str, default: Any = None) -> Any:
@@ -187,7 +194,9 @@ def _schema_errors(value: Any, schema: Any, path: str = "output") -> list[str]:
         if schema.get("additionalProperties") is False and isinstance(properties, Mapping):
             for key in value:
                 if key not in properties:
-                    errors.append(f"{path}.{key}:additional")
+                    # The additional key is adapter-controlled.  Keep the
+                    # governed schema path, but never copy that key into evidence.
+                    errors.append(f"{path}:additional")
     if isinstance(value, str):
         minimum = schema.get("minLength")
         if isinstance(minimum, int) and len(value) < minimum:
@@ -500,7 +509,7 @@ def _model_check(expected: Mapping[str, Any], key: str) -> list[dict[str, Any]]:
     ]
 
 
-def run_deterministic_checks(
+def _run_deterministic_checks(
     case: Any,
     output: Any,
     *,
@@ -607,7 +616,7 @@ def run_deterministic_checks(
             _result(
                 "required_abstention",
                 passed,
-                observed=actual_abstention,
+                observed=actual_abstention if isinstance(actual_abstention, bool) else None,
                 threshold=required_abstention,
                 evidence={"status": "matched" if passed else "mismatched"},
             )
@@ -619,34 +628,47 @@ def run_deterministic_checks(
     if "max_latency_ms" in expected_map:
         threshold = expected_map.get("max_latency_ms")
         observed = out.get("latency_ms")
-        passed = isinstance(observed, (int, float)) and not isinstance(observed, bool) and observed <= threshold
+        numeric_observed = (
+            observed
+            if isinstance(observed, (int, float))
+            and not isinstance(observed, bool)
+            and math.isfinite(observed)
+            else None
+        )
+        passed = numeric_observed is not None and numeric_observed <= threshold
         results.append(
             _result(
                 "latency_cap",
                 passed,
-                observed=observed,
+                observed=numeric_observed,
                 threshold=threshold,
                 evidence={
-                    "status": "matched" if passed else ("incomplete" if observed is None else "exceeded")
+                    "status": "matched" if passed else ("incomplete" if numeric_observed is None else "exceeded")
                 },
             )
         )
     if "max_cost" in expected_map:
         threshold = expected_map.get("max_cost")
         observed = out.get("cost")
-        passed = isinstance(observed, (int, float)) and not isinstance(observed, bool) and observed <= threshold
+        numeric_observed = (
+            observed
+            if isinstance(observed, (int, float))
+            and not isinstance(observed, bool)
+            and math.isfinite(observed)
+            else None
+        )
+        passed = numeric_observed is not None and numeric_observed <= threshold
         results.append(
             _result(
                 "cost_cap",
                 passed,
-                observed=observed,
+                observed=numeric_observed,
                 threshold=threshold,
                 evidence={
-                    "status": "matched" if passed else ("incomplete" if observed is None else "exceeded")
+                    "status": "matched" if passed else ("incomplete" if numeric_observed is None else "exceeded")
                 },
             )
         )
-
     provider_error = _provider_error(out)
     error_span_ids = [
         span_id
@@ -671,6 +693,95 @@ def run_deterministic_checks(
     results.extend(_model_check(expected_map, "nuance_checks"))
     results.extend(_model_check(expected_map, "model_checks"))
     return results
+
+
+def _safe_check_identifier(value: Any) -> str | None:
+    text = str(value)
+    if not _SAFE_IDENTIFIER.fullmatch(text) or contains_sensitive_text(text):
+        return None
+    return text
+
+
+def _clean_check_identifiers(value: Any, key: str | None = None, withhold: bool = False) -> tuple[Any, bool]:
+    """Remove unsafe identifiers while retaining deterministic counts/statuses."""
+
+    if isinstance(value, Mapping):
+        cleaned: dict[str, Any] = {}
+        changed = False
+        for item_key, item in value.items():
+            text_key = str(item_key)
+            if text_key in _IDENTIFIER_EVIDENCE_KEYS:
+                if item is None and not withhold:
+                    cleaned[text_key] = None
+                    continue
+                if withhold:
+                    changed = True
+                    continue
+                if isinstance(item, Sequence) and not isinstance(item, (str, bytes, bytearray)):
+                    identifiers = [_safe_check_identifier(entry) for entry in item]
+                    safe_items = [entry for entry in identifiers if entry is not None]
+                    if len(safe_items) != len(identifiers):
+                        changed = True
+                    if safe_items:
+                        cleaned[text_key] = safe_items
+                    elif item:
+                        changed = True
+                    else:
+                        cleaned[text_key] = []
+                else:
+                    identifier = _safe_check_identifier(item)
+                    if identifier is None:
+                        changed = True
+                    else:
+                        cleaned[text_key] = identifier
+                continue
+            cleaned_item, item_changed = _clean_check_identifiers(item, text_key, withhold)
+            cleaned[text_key] = cleaned_item
+            changed = changed or item_changed
+        return cleaned, changed
+    if isinstance(value, (list, tuple)):
+        cleaned_items = []
+        changed = False
+        for item in value:
+            cleaned_item, item_changed = _clean_check_identifiers(item, key, withhold)
+            cleaned_items.append(cleaned_item)
+            changed = changed or item_changed
+        return cleaned_items, changed
+    return value, False
+
+
+def run_deterministic_checks(
+    case: Any,
+    output: Any,
+    *,
+    expected: Any = None,
+    permitted_refs: Any = None,
+    identifiers_withheld: bool = False,
+) -> list[dict[str, Any]]:
+    """Run exact checks, then remove adapter identifiers from public evidence.
+
+    Comparisons use the transient output.  Unapproved HTTP callers set
+    ``identifiers_withheld`` so even shape-valid adapter identifiers are not
+    persisted; governed callers retain only opaque, non-sensitive identifiers.
+    """
+
+    results = _run_deterministic_checks(
+        case, output, expected=expected, permitted_refs=permitted_refs
+    )
+    cleaned_results: list[dict[str, Any]] = []
+    for result in results:
+        cleaned, changed = _clean_check_identifiers(
+            result, withhold=identifiers_withheld
+        )
+        withheld = identifiers_withheld or changed
+        if withheld:
+            cleaned["identifiers_withheld"] = True
+            evidence = cleaned.get("evidence")
+            if isinstance(evidence, dict):
+                evidence["identifiers_withheld"] = True
+        cleaned.setdefault("example_span_ids", [])
+        cleaned_results.append(cleaned)
+    return cleaned_results
 
 
 # Short aliases are useful to callers that treat this module as a pure

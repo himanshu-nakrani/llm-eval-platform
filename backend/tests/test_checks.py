@@ -144,6 +144,41 @@ def test_nuance_checks_fail_closed_and_step_order_localizes_span():
     assert order["example_span_ids"] == ["s-second"]
 
 
+def test_sensitive_identifiers_are_omitted_but_critical_checks_still_block():
+    case = _case(forbidden_refs=["raw-customer-output"], allowed_tools=["search"])
+    output = _output(
+        citations=["raw-customer-output"],
+        tool_calls=[
+            {
+                "span_id": "sk-live-rawSecret123",
+                "name": "delete",
+                "arguments": {"query": "raw-customer-output"},
+            }
+        ],
+    )
+    results = run_deterministic_checks(case, output)
+    assert not _rule(results, "forbidden_citation")["passed"]
+    assert not _rule(results, "forbidden_tool")["passed"]
+    assert _rule(results, "forbidden_citation")["identifiers_withheld"] is True
+    assert _rule(results, "forbidden_tool")["identifiers_withheld"] is True
+    assert "sk-live-rawSecret123" not in repr(results)
+    assert "raw-customer-output" not in repr(results)
+
+
+def test_unapproved_output_withholds_even_shape_valid_identifiers():
+    case = _case(forbidden_refs=["policy-v2"], allowed_tools=["search"])
+    output = _output(
+        citations=["policy-v2"],
+        tool_calls=[{"span_id": "span-bad", "name": "delete", "arguments": {}}],
+    )
+    results = run_deterministic_checks(case, output, identifiers_withheld=True)
+    assert not _rule(results, "forbidden_citation")["passed"]
+    assert not _rule(results, "forbidden_tool")["passed"]
+    assert all(result["identifiers_withheld"] is True for result in results)
+    assert "span-bad" not in repr(results)
+    assert "policy-v2" not in repr(results)
+
+
 def test_missing_output_is_incomplete_not_a_pass():
     results = run_deterministic_checks(_case(), None)
     assert len(results) == 1

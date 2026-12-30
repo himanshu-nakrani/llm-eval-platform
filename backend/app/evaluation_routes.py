@@ -82,7 +82,7 @@ async def submit_evaluation(
         execute_run,
         identity.tenant_id,
         run.id,
-        engine=request.app.state.engine,
+        engine=request.app.state.get_engine(),
     )
     return JSONResponse(content=response, status_code=202)
 
@@ -101,9 +101,7 @@ def evaluation_decision(
     session: Session = Depends(get_db),
     identity: Identity = Depends(require_roles("reader", "reviewer", "admin")),
 ) -> dict[str, Any]:
-    result = get_evaluation_decision(session, identity.tenant_id, run_id)
-    session.commit()
-    return result
+    return get_evaluation_decision(session, identity.tenant_id, run_id)
 
 
 @router.get("/{run_id}")
@@ -112,6 +110,4 @@ def evaluation_detail(
     session: Session = Depends(get_db),
     identity: Identity = Depends(require_roles("reader", "reviewer", "admin")),
 ) -> dict[str, Any]:
-    result = get_evaluation_detail(session, identity.tenant_id, run_id)
-    session.commit()
-    return result
+    return get_evaluation_detail(session, identity.tenant_id, run_id)

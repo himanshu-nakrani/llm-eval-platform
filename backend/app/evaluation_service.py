@@ -35,6 +35,7 @@ from app.models import (
     Review,
     Score,
 )
+from app.privacy import contains_sensitive_text
 from app.statistics import (
     cost_per_success,
     paired_bootstrap,
@@ -65,9 +66,7 @@ _FIXTURE_REF_PATTERN = re.compile(r"sha256:[0-9a-f]{64}")
 _SAFE_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$")
 
 
-def validate_http_adapter_url(value: str) -> str:
-    """Reject non-HTTP(S) and credential-bearing adapter URLs without echoing them."""
-
+def _parse_http_adapter_url(value: str):
     try:
         parsed = urlsplit(value)
         # Accessing port also validates malformed numeric ports.
@@ -80,9 +79,29 @@ def validate_http_adapter_url(value: str) -> str:
         or not hostname
         or parsed.username is not None
         or parsed.password is not None
+        or contains_sensitive_text(value)
     ):
-        raise ValueError("HTTP adapter URL must be http/https without credentials")
-    return value
+        raise ValueError("HTTP adapter URL must be http/https without credentials or sensitive text")
+    return parsed
+
+
+def _http_origin_and_path(parsed: Any) -> str:
+    """Rebuild an origin and path without userinfo, query, or fragment."""
+
+    hostname = parsed.hostname
+    if ":" in hostname and not hostname.startswith("["):
+        hostname = f"[{hostname}]"
+    port = f":{parsed.port}" if parsed.port is not None else ""
+    return f"{parsed.scheme.lower()}://{hostname}{port}{parsed.path}"
+
+
+def validate_http_adapter_url(value: str) -> str:
+    """Validate an HTTP(S) adapter URL without echoing rejected input."""
+
+    parsed = _parse_http_adapter_url(value)
+    if parsed.query or parsed.fragment or "?" in value or "#" in value:
+        raise ValueError("HTTP adapter URL must not contain a query or fragment")
+    return _http_origin_and_path(parsed)
 
 
 class HTTPAdapter(ContractModel):
@@ -236,9 +255,9 @@ def _safe_identifier(value: Any) -> str | None:
     if value is None:
         return None
     text = str(value)
-    if _SAFE_IDENTIFIER.fullmatch(text):
+    if _SAFE_IDENTIFIER.fullmatch(text) and not contains_sensitive_text(text):
         return text
-    return _hash_metadata(text)
+    return None
 
 
 def _metadata_citations(value: Any) -> list[str]:
@@ -297,10 +316,11 @@ _EVIDENCE_KEYS = frozenset(
         "check_kind", "grader_revision", "attempt", "case_id", "arm",
         "denominator", "slice", "held_out_agreement", "sample_size",
         "arguments_sha256", "fixture_ref", "grader_call_id", "attempted",
+        "identifiers_withheld",
     }
 )
 _EVIDENCE_BOOL_KEYS = frozenset(
-    {"passed", "critical", "complete", "output_present", "attempted"}
+    {"passed", "critical", "complete", "output_present", "attempted", "identifiers_withheld"}
 )
 _EVIDENCE_NUMBER_KEYS = frozenset(
     {"observed", "threshold", "value", "offending_calls", "index", "attempt", "denominator", "held_out_agreement", "sample_size"}
@@ -352,14 +372,14 @@ def _safe_path(value: Any) -> str:
     return "[REDACTED]"
 
 
-def _safe_evidence(value: Any, key: str | None = None) -> Any:
+def _safe_evidence_value(value: Any, key: str | None = None) -> Any:
     """Recursively allowlist evidence keys *and* their value shapes."""
 
     if key in _EVIDENCE_SCALAR_KEYS and isinstance(value, (Mapping, list, tuple)):
         return None
     if isinstance(value, Mapping):
         return {
-            str(item_key): _safe_evidence(item, str(item_key))
+            str(item_key): _safe_evidence_value(item, str(item_key))
             for item_key, item in value.items()
             if str(item_key) in _EVIDENCE_KEYS
         }
@@ -367,7 +387,7 @@ def _safe_evidence(value: Any, key: str | None = None) -> Any:
         if key is not None and key not in _EVIDENCE_ID_LIST_KEYS | {"checks", "errors"}:
             return None
         return [
-            "[REDACTED]" if key == "checks" and not isinstance(item, Mapping) else _safe_evidence(item, key)
+            "[REDACTED]" if key == "checks" and not isinstance(item, Mapping) else _safe_evidence_value(item, key)
             for item in value
         ]
     if value is None:
@@ -412,6 +432,31 @@ def _safe_evidence(value: Any, key: str | None = None) -> Any:
     return None
 
 
+def _evidence_identifier_withheld(value: Any, key: str | None = None) -> bool:
+    if isinstance(value, Mapping):
+        return any(
+            _evidence_identifier_withheld(item, str(item_key))
+            for item_key, item in value.items()
+        )
+    if isinstance(value, (list, tuple)):
+        if key in _EVIDENCE_ID_LIST_KEYS:
+            return any(
+                item is not None and _safe_identifier(item) is None
+                for item in value
+            )
+        return any(_evidence_identifier_withheld(item, key) for item in value)
+    if value is not None and key in _EVIDENCE_ID_KEYS | _EVIDENCE_ID_LIST_KEYS:
+        return _safe_identifier(value) is None
+    return False
+
+
+def _safe_evidence(value: Any, key: str | None = None) -> Any:
+    cleaned = _safe_evidence_value(value, key)
+    if isinstance(cleaned, dict) and _evidence_identifier_withheld(value, key):
+        cleaned["identifiers_withheld"] = True
+    return cleaned
+
+
 def _public_score(score: Score) -> dict[str, Any]:
     return {
         "case_id": score.case_id,
@@ -448,10 +493,26 @@ def _public_pin(pin: Mapping[str, Any]) -> dict[str, Any]:
         elif adapter_type == "http":
             url = adapter.get("url")
             try:
-                public_adapter["url"] = validate_http_adapter_url(url) if isinstance(url, str) else "[REDACTED]"
+                # Legacy rows may contain a query or fragment.  Never replay
+                # those components into a public response; emit origin+path only.
+                public_adapter["url"] = (
+                    _http_origin_and_path(_parse_http_adapter_url(url))
+                    if isinstance(url, str)
+                    else "[REDACTED]"
+                )
             except ValueError:
                 public_adapter["url"] = "[REDACTED]"
         result["adapter"] = public_adapter
+    approval = pin.get("payload_approval")
+    if (
+        isinstance(approval, Mapping)
+        and isinstance(approval.get("approved"), bool)
+        and approval.get("redaction_state") == "redacted"
+    ):
+        result["payload_approval"] = {
+            "approved": approval["approved"],
+            "redaction_state": "redacted",
+        }
     return result
 
 
@@ -674,6 +735,11 @@ def _http_payload_approved(run: EvalRun, arm_name: str) -> bool:
     )
 
 
+def _http_identifiers_withheld(run: EvalRun, arm_name: str) -> bool:
+    adapter = (_arm_for_run(run, arm_name).get("adapter") or {})
+    return adapter.get("type") == "http" and not _http_payload_approved(run, arm_name)
+
+
 def _persisted_arm_output(output: ArmOutput) -> dict[str, Any]:
     """Drop unknown adapter metadata before an approved HTTP payload is stored."""
 
@@ -835,7 +901,11 @@ def _checks_for(case: CaseVersion, execution: CaseExecution, score: Score | None
                 for item in stored
                 if isinstance(item, Mapping)
             ]
-    return run_deterministic_checks(case, _execution_output_mapping(execution))
+    return run_deterministic_checks(
+        case,
+        _execution_output_mapping(execution),
+        identifiers_withheld=execution.identifiers_withheld,
+    )
 
 
 def _append_deterministic_score(
@@ -847,6 +917,7 @@ def _append_deterministic_score(
     execution: CaseExecution,
     checks: Sequence[Mapping[str, Any]] | None = None,
     output_present: bool | None = None,
+    identifiers_withheld: bool = False,
 ) -> Score:
     existing = session.scalar(
         _score_statement(
@@ -860,7 +931,11 @@ def _append_deterministic_score(
     if existing is not None:
         return existing
     if checks is None:
-        checks = run_deterministic_checks(case, _execution_output_mapping(execution))
+        checks = run_deterministic_checks(
+            case,
+            _execution_output_mapping(execution),
+            identifiers_withheld=identifiers_withheld,
+        )
     checks = [_safe_evidence(dict(check)) for check in checks]
     passed = all(bool(check.get("passed")) for check in checks)
     complete = execution.state == "complete" and not any(
@@ -868,6 +943,25 @@ def _append_deterministic_score(
         and not check.get("passed")
         for check in checks
     )
+    withheld = identifiers_withheld or any(
+        bool(check.get("identifiers_withheld"))
+        or bool(
+            isinstance(check.get("evidence"), Mapping)
+            and check["evidence"].get("identifiers_withheld") is True
+        )
+        for check in checks
+    )
+    evidence = {
+        "checks": checks,
+        "complete": complete,
+        "output_present": (
+            _execution_output_mapping(execution) is not None
+            if output_present is None
+            else output_present
+        ),
+    }
+    if withheld:
+        evidence["identifiers_withheld"] = True
     score = Score(
         tenant_id=tenant_id,
         run_id=run.id,
@@ -878,15 +972,7 @@ def _append_deterministic_score(
         check_kind="deterministic",
         grader_revision=run.grader_revision,
         value=1.0 if passed else 0.0,
-        evidence={
-            "checks": checks,
-            "complete": complete,
-            "output_present": (
-                _execution_output_mapping(execution) is not None
-                if output_present is None
-                else output_present
-            ),
-        },
+        evidence=evidence,
     )
     session.add(score)
     session.flush()
@@ -911,6 +997,9 @@ def _save_produced_output(
         )
         if current is None or current.state in {"complete", "failed"}:
             return
+        adapter = (_arm_for_run(run, current.arm) or {}).get("adapter") or {}
+        withhold_identifiers = _http_identifiers_withheld(run, current.arm)
+        current.identifiers_withheld = withhold_identifiers
         checks_for_score: Sequence[Mapping[str, Any]] | None = None
         output_present = False
         if output is None:
@@ -945,10 +1034,13 @@ def _save_produced_output(
                 current.provider_error = _safe_provider_category(validation_error)
             else:
                 dumped = validated.model_dump(mode="json")
-                checks_for_score = run_deterministic_checks(case, dumped)
+                checks_for_score = run_deterministic_checks(
+                    case, dumped, identifiers_withheld=withhold_identifiers
+                )
+                if any(check.get("identifiers_withheld") for check in checks_for_score):
+                    current.identifiers_withheld = True
                 output_present = True
                 current.state = "complete"
-                adapter = (_arm_for_run(run, current.arm) or {}).get("adapter") or {}
                 # Fixture content already has a governed content address.  HTTP
                 # output is unapproved by default, so its inline value is None.
                 fixture_ref = adapter.get("ref")
@@ -988,10 +1080,22 @@ def _save_produced_output(
                         )
                 else:
                     current.output = None
-                current.citations = _metadata_citations(dumped.get("citations"))
+                current.citations = (
+                    []
+                    if withhold_identifiers
+                    else _metadata_citations(dumped.get("citations"))
+                )
                 current.abstained = dumped.get("abstained")
-                current.tool_calls = _metadata_tool_calls(dumped.get("tool_calls"))
-                current.spans = _metadata_spans(dumped.get("spans"))
+                current.tool_calls = (
+                    []
+                    if withhold_identifiers
+                    else _metadata_tool_calls(dumped.get("tool_calls"))
+                )
+                current.spans = (
+                    []
+                    if withhold_identifiers
+                    else _metadata_spans(dumped.get("spans"))
+                )
                 current.latency_ms = dumped.get("latency_ms")
                 current.cost = dumped.get("cost")
                 current.tokens_in = dumped.get("tokens_in")
@@ -1007,6 +1111,7 @@ def _save_produced_output(
             execution=current,
             checks=checks_for_score,
             output_present=output_present,
+            identifiers_withheld=current.identifiers_withheld,
         )
 
 
@@ -1032,7 +1137,12 @@ def _save_recovered_output(
         current.completed_at = current.completed_at or _now()
         session.flush()
         _append_deterministic_score(
-            session, tenant_id=tenant_id, run=run, case=case, execution=current
+            session,
+            tenant_id=tenant_id,
+            run=run,
+            case=case,
+            execution=current,
+            identifiers_withheld=current.identifiers_withheld,
         )
 
 
@@ -1480,6 +1590,9 @@ def execute_run(
             if run is None:
                 raise APIError(404, "not_found", "Resource not found")
             if run.state == "complete" and not _run_model_scores_pending(session, run):
+                # Execute/recover is the only path that may create a missing
+                # terminal Decision.  Read-side report functions never do.
+                _build_report(session, run, finalize=True)
                 return get_evaluation_decision(session, tenant_id, run_id)
             run.state = "running"
             run.started_at = run.started_at or _now()
@@ -1606,6 +1719,16 @@ def resume_incomplete_runs(*, engine: Engine | None = None) -> list[str]:
                 for run in runs
                 if run.state in {"queued", "running"}
                 or _run_model_scores_pending(session, run)
+                or (
+                    run.state == "complete"
+                    and session.scalar(
+                        select(Decision.run_id).where(
+                            Decision.tenant_id == run.tenant_id,
+                            Decision.run_id == run.id,
+                        )
+                    )
+                    is None
+                )
             ]
     for tenant_id, run_id in targets:
         execute_run(tenant_id, run_id, engine=resolved_engine)
@@ -1792,6 +1915,21 @@ def _arm_public(view: dict[str, Any] | None, scores: Sequence[Score]) -> dict[st
     if view is None:
         return None
     execution = view["execution"]
+    identifiers_withheld = bool(
+        execution.identifiers_withheld
+        or (
+            view["score"] is not None
+            and view["score"].evidence.get("identifiers_withheld") is True
+        )
+        or any(
+            check.get("identifiers_withheld") is True
+            or (
+                isinstance(check.get("evidence"), Mapping)
+                and check["evidence"].get("identifiers_withheld") is True
+            )
+            for check in view["checks"]
+        )
+    )
     return {
         "passed": view["passed"],
         "pass": view["passed"],
@@ -1810,6 +1948,7 @@ def _arm_public(view: dict[str, Any] | None, scores: Sequence[Score]) -> dict[st
         "provider_error": _safe_provider_category(view["provider_error"]),
         "complete": view["complete"],
         "incomplete": view["incomplete"],
+        "identifiers_withheld": identifiers_withheld,
         "checks": _safe_evidence(view["checks"]),
         "scores": [_public_score(score) for score in scores],
         "attempt": execution.attempt,
@@ -1827,8 +1966,9 @@ def _new_failed_rule(
     examples: Sequence[str],
     critical: bool = False,
     span_ids: Sequence[str] = (),
+    identifiers_withheld: bool = False,
 ) -> dict[str, Any]:
-    return {
+    result = {
         "rule": rule,
         "threshold": threshold,
         "observed": observed,
@@ -1839,6 +1979,9 @@ def _new_failed_rule(
         "example_case_ids": list(dict.fromkeys(str(value) for value in examples)),
         "example_span_ids": list(dict.fromkeys(str(value) for value in span_ids if value)),
     }
+    if identifiers_withheld:
+        result["identifiers_withheld"] = True
+    return result
 
 
 def _aggregate_check_rules(
@@ -1904,11 +2047,19 @@ def _aggregate_check_rules(
                         "cases": set(),
                         "spans": set(),
                         "values": [],
+                        "identifiers_withheld": False,
                     },
                 )
                 group["cases"].add(case_id)
                 group["values"].append(check.get("observed"))
                 group["spans"].update(check.get("example_span_ids") or [])
+                group["identifiers_withheld"] = group["identifiers_withheld"] or bool(
+                    check.get("identifiers_withheld")
+                    or (
+                        isinstance(evidence, Mapping)
+                        and evidence.get("identifiers_withheld") is True
+                    )
+                )
                 if group["critical"]:
                     group["critical"] = True
 
@@ -1933,6 +2084,7 @@ def _aggregate_check_rules(
                 examples=sorted(group["cases"]),
                 critical=group["critical"],
                 span_ids=sorted(group["spans"]),
+                identifiers_withheld=group["identifiers_withheld"],
             )
         )
     return rules, grader_review, len(incomplete_nonmandatory), len(incomplete_mandatory)
@@ -2129,6 +2281,13 @@ def _build_report(
     metrics = {
         "run_id": run.id,
         "state": run.state,
+        "identifiers_withheld": any(
+            execution.identifiers_withheld for execution in executions
+        ) or any(
+            isinstance(score.evidence, Mapping)
+            and score.evidence.get("identifiers_withheld") is True
+            for score in scores
+        ),
         "completed": completed,
         "expected": expected,
         "pass_rate": {"baseline": pre_baseline, "candidate": pre_candidate},
@@ -2333,6 +2492,8 @@ def _build_report(
                     completed=completed,
                     expected=expected,
                     created_by="system:eval-runner",
+                    initiated_by=run.created_by,
+                    identifiers_withheld=bool(public.get("identifiers_withheld")),
                 )
             )
             session.flush()
@@ -2350,7 +2511,7 @@ def _run_for_tenant(session: Session, tenant_id: str, run_id: str) -> EvalRun:
 
 def get_evaluation_decision(session: Session, tenant_id: str, run_id: str) -> dict[str, Any]:
     run = _run_for_tenant(session, tenant_id, run_id)
-    public, _, _ = _build_report(session, run, finalize=run.state == "complete")
+    public, _, _ = _build_report(session, run, finalize=False)
     # A finalized Decision is immutable.  Reviews may change the reported
     # post-adjudication rate, but never rewrite the original gate record.
     stored = session.scalar(
@@ -2366,6 +2527,11 @@ def get_evaluation_decision(session: Session, tenant_id: str, run_id: str) -> di
                 "example_case_ids": list(stored.example_case_ids or []),
                 "completed": stored.completed,
                 "expected": stored.expected,
+                "created_by": stored.created_by,
+                "initiated_by": stored.initiated_by,
+                "identifiers_withheld": bool(
+                    stored.identifiers_withheld or public.get("identifiers_withheld")
+                ),
             }
         )
     return public
@@ -2373,7 +2539,7 @@ def get_evaluation_decision(session: Session, tenant_id: str, run_id: str) -> di
 
 def get_evaluation_detail(session: Session, tenant_id: str, run_id: str) -> dict[str, Any]:
     run = _run_for_tenant(session, tenant_id, run_id)
-    public, cases, reviews = _build_report(session, run, finalize=run.state == "complete")
+    public, cases, reviews = _build_report(session, run, finalize=False)
     stored = session.scalar(
         select(Decision).where(
             Decision.tenant_id == tenant_id, Decision.run_id == run_id
@@ -2387,6 +2553,11 @@ def get_evaluation_detail(session: Session, tenant_id: str, run_id: str) -> dict
                 "example_case_ids": list(stored.example_case_ids or []),
                 "completed": stored.completed,
                 "expected": stored.expected,
+                "created_by": stored.created_by,
+                "initiated_by": stored.initiated_by,
+                "identifiers_withheld": bool(
+                    stored.identifiers_withheld or public.get("identifiers_withheld")
+                ),
             }
         )
     return {

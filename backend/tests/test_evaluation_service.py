@@ -287,6 +287,50 @@ def test_restart_at_half_cases_does_not_double_count(engine, monkeypatch):
         _cleanup(engine, tenant_id)
 
 
+def test_complete_run_gets_do_not_finalize_but_execute_recovers_decision(engine):
+    tenant_id = f"read-only-{uuid4().hex}"
+    request = _seed(
+        engine,
+        tenant_id,
+        [_small_case()],
+        {arm: _small_outputs() for arm in ("baseline", "candidate")},
+    )
+    run_id = _create(engine, tenant_id, request)
+    with Session(engine) as session:
+        with session.begin():
+            run = session.query(EvalRun).filter_by(tenant_id=tenant_id, id=run_id).one()
+            run.state = "complete"
+            run.completed_cases = 1
+            run.completed_at = datetime.now(timezone.utc)
+            for execution in session.query(CaseExecution).filter_by(tenant_id=tenant_id):
+                execution.state = "complete"
+                execution.output = (
+                    request.baseline.adapter.ref
+                    if execution.arm == "baseline"
+                    else request.candidate.adapter.ref
+                )
+                execution.completed_at = datetime.now(timezone.utc)
+    try:
+        for getter in (service.get_evaluation_decision, service.get_evaluation_detail):
+            with Session(engine) as session:
+                getter(session, tenant_id, run_id)
+                session.commit()
+                assert session.query(Decision).filter_by(tenant_id=tenant_id).count() == 0
+
+        result = execute_run(tenant_id, run_id, engine=engine)
+        assert result["created_by"] == "system:eval-runner"
+        assert result["initiated_by"] == "test"
+        with Session(engine) as session:
+            stored = session.query(Decision).filter_by(tenant_id=tenant_id).one()
+            assert stored.created_by == "system:eval-runner"
+            assert stored.initiated_by == "test"
+            detail = get_evaluation_detail(session, tenant_id, run_id)
+            assert detail["created_by"] == "system:eval-runner"
+            assert detail["initiated_by"] == "test"
+    finally:
+        _cleanup(engine, tenant_id)
+
+
 def test_nuance_and_provider_outages_need_review_without_missing_output_veto(engine, monkeypatch):
     for scenario in ("nuance", "provider"):
         tenant_id = f"{scenario}-{uuid4().hex}"
@@ -387,6 +431,9 @@ def test_security_pin_contracts_reject_arbitrary_fixtures_and_credentials():
         "ftp://example.test/evaluate",
         "http://user:password@example.test/evaluate",
         "https://user@example.test/evaluate",
+        "https://example.test/evaluate?api_key=sk-live-rawSecret123",
+        "https://example.test/evaluate#access_token=rawSecret123",
+        "https://example.test/raw-customer-output",
     ):
         with pytest.raises(ValidationError):
             ArmPin.model_validate({**base, "adapter": {"type": "http", "url": url}})
@@ -409,6 +456,38 @@ def test_security_pin_contracts_reject_arbitrary_fixtures_and_credentials():
     assert "raw-output-secret" not in repr(filtered)
     assert "raw-provider-secret" not in repr(filtered)
     assert "raw-argument-secret" not in repr(filtered)
+
+    legacy = service._public_pin(
+        {
+            **base,
+            "adapter": {
+                "type": "http",
+                "url": "https://example.test/evaluate?view=full#details",
+            },
+            "payload_approval": {"approved": True, "redaction_state": "redacted"},
+        }
+    )
+    assert legacy["adapter"]["url"] == "https://example.test/evaluate"
+    assert legacy["payload_approval"] == {
+        "approved": True,
+        "redaction_state": "redacted",
+    }
+    sensitive = service._public_pin(
+        {
+            **base,
+            "adapter": {
+                "type": "http",
+                "url": "https://example.test/evaluate?api_key=sk-live-rawSecret123",
+            },
+        }
+    )
+    assert sensitive["adapter"]["url"] == "[REDACTED]"
+    assert "sk-live-rawSecret123" not in repr(sensitive)
+    withheld = service._safe_evidence(
+        {"evidence": {"span_id": "sk-live-rawSecret123"}}
+    )
+    assert withheld["identifiers_withheld"] is True
+    assert "sk-live-rawSecret123" not in repr(withheld)
 
 
 def test_tool_fixture_refs_are_governed_and_tenant_scoped(engine):
@@ -492,11 +571,15 @@ def test_http_output_and_evidence_are_metadata_only(engine, monkeypatch):
         "citations": ["ref"],
         "abstained": False,
         "tool_calls": [
-            {"span_id": "span-1", "name": "search", "arguments": {"query": "raw-argument-secret"}}
+            {
+                "span_id": "sk-live-rawSecret123",
+                "name": "search",
+                "arguments": {"query": "raw-argument-secret"},
+            }
         ],
         "spans": [
             {
-                "span_id": "span-1",
+                "span_id": "raw-customer-output",
                 "kind": "tool",
                 "status": "ok",
                 "attributes": {"payload": "raw-span-secret"},
@@ -535,11 +618,14 @@ def test_http_output_and_evidence_are_metadata_only(engine, monkeypatch):
             for row in executions:
                 assert row.output is None
                 assert row.provider_error == "provider_error"
-                assert row.tool_calls[0]["arguments_sha256"].startswith("sha256:")
-                assert "arguments" not in row.tool_calls[0]
-                assert "attributes" not in row.spans[0]
-                assert "payload" not in row.spans[0]
+                assert row.citations == []
+                assert row.tool_calls == []
+                assert row.spans == []
+                assert row.identifiers_withheld is True
+            assert all(score.evidence["identifiers_withheld"] is True for score in scores)
             for secret in (
+                "sk-live-rawSecret123",
+                "raw-customer-output",
                 "raw-output-secret",
                 "raw-argument-secret",
                 "raw-span-secret",
@@ -548,9 +634,91 @@ def test_http_output_and_evidence_are_metadata_only(engine, monkeypatch):
             ):
                 assert secret not in persisted
             detail = get_evaluation_detail(session, tenant_id, run_id)
+            assert detail["identifiers_withheld"] is True
             assert "raw-output-secret" not in repr(detail)
             assert "raw-argument-secret" not in repr(detail)
             assert "raw-provider-secret" not in repr(detail)
+            assert "sk-live-rawSecret123" not in repr(detail)
+            assert "raw-customer-output" not in repr(detail)
+    finally:
+        _cleanup(engine, tenant_id)
+
+
+def test_unapproved_http_forbidden_checks_block_without_identifiers(engine, monkeypatch):
+    tenant_id = f"http-forbidden-{uuid4().hex}"
+    case = _small_case()
+    case["expected"]["allowed_tools"] = ["search"]
+    case["expected"]["forbidden_refs"] = ["blocked-ref"]
+    request = _seed(
+        engine,
+        tenant_id,
+        [case],
+        {arm: _small_outputs() for arm in ("baseline", "candidate")},
+    )
+    body = request.canonical_body()
+    for arm in ("baseline", "candidate"):
+        body[arm]["adapter"] = {
+            "type": "http",
+            "url": "https://example.test/evaluate",
+        }
+    run_id = _create(engine, tenant_id, EvaluationRequest.model_validate(body))
+    raw_output = {
+        **_small_outputs()["case-1"],
+        "citations": ["blocked-ref"],
+        "tool_calls": [
+            {
+                "span_id": "sk-live-rawSecret123",
+                "name": "delete",
+                "arguments": {"query": "raw-customer-output"},
+            }
+        ],
+        "spans": [
+            {
+                "span_id": "sk-live-rawSecret123",
+                "status": "error",
+                "attributes": {"provider": "raw-provider-secret"},
+            }
+        ],
+        "provider_error": "raw-provider-secret",
+    }
+    monkeypatch.setattr(
+        service.httpx,
+        "post",
+        lambda *args, **kwargs: httpx.Response(200, json=raw_output),
+    )
+    try:
+        result = execute_run(tenant_id, run_id, engine=engine)
+        assert result["decision"] == "blocked"
+        assert {
+            rule["rule"] for rule in result["failed_rules"]
+        } >= {"forbidden_citation", "forbidden_tool"}
+        assert all(
+            rule["identifiers_withheld"] is True
+            for rule in result["failed_rules"]
+            if rule["rule"] in {"forbidden_citation", "forbidden_tool"}
+        )
+        with Session(engine) as session:
+            executions = session.query(CaseExecution).filter_by(tenant_id=tenant_id).all()
+            scores = session.query(Score).filter_by(tenant_id=tenant_id).all()
+            decision = session.query(Decision).filter_by(tenant_id=tenant_id).one()
+            assert decision.identifiers_withheld is True
+            detail = get_evaluation_detail(session, tenant_id, run_id)
+            persisted = repr(
+                [row.citations + row.spans for row in executions]
+                + [row.tool_calls for row in executions]
+                + [score.evidence for score in scores]
+                + [decision.failed_rules, detail]
+            )
+            assert all(row.identifiers_withheld for row in executions)
+            assert all(row.citations == row.tool_calls == row.spans == [] for row in executions)
+            assert all(score.evidence["identifiers_withheld"] for score in scores)
+            for secret in (
+                "sk-live-rawSecret123",
+                "raw-customer-output",
+                "raw-provider-secret",
+                "blocked-ref",
+            ):
+                assert secret not in persisted
     finally:
         _cleanup(engine, tenant_id)
 

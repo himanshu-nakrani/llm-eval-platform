@@ -354,6 +354,10 @@ class Decision(TenantMixin, CreatedAtMixin, Base):
         default="system:eval-runner",
         server_default="system:eval-runner",
     )
+    initiated_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    identifiers_withheld: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("FALSE")
+    )
 
 
 class Fixture(TenantMixin, CreatedAtMixin, Base):
@@ -438,6 +442,9 @@ class CaseExecution(TenantMixin, CreatedAtMixin, UpdatedAtMixin, Base):
     tokens_in: Mapped[int | None] = mapped_column(Integer)
     tokens_out: Mapped[int | None] = mapped_column(Integer)
     provider_error: Mapped[str | None] = mapped_column(Text)
+    identifiers_withheld: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("FALSE")
+    )
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
