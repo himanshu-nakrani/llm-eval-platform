@@ -34,7 +34,8 @@ services:
       context: ./frontend
     environment:
       API_URL: http://backend:8000
-      API_KEY: local-demo-key
+      AUTH_SESSION_SECRET: local-demo-session-secret-0123456789abcdef
+      AUTH_COOKIE_SECURE: "false"
       HOSTNAME: 0.0.0.0
       PORT: 3000
     ports:
