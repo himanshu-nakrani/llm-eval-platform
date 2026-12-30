@@ -25,7 +25,7 @@ docker compose up --build
 
 Each workbench user signs in with their own key from `LLM_EVAL_API_KEYS`; the backend resolves tenant, roles, and reviewer identity. The browser never receives a service API key. Set a strong `AUTH_SESSION_SECRET` and use `AUTH_COOKIE_SECURE=true` behind HTTPS outside the loopback demo.
 
-The backend container applies Alembic migrations at startup. Fixture payloads require explicit reviewer approval and redaction, receive content-addressed refs, and expire after seven days. Ingest-only identities cannot approve their own payloads.
+The backend container applies Alembic migrations at startup. Fixture payloads require explicit reviewer approval and redaction, receive content-addressed refs, and expire after seven days. Ingest-only identities cannot approve their own payloads. Metadata checks detect credential/email patterns and enforce opaque shapes; they do not classify arbitrary prose as sensitive.
 
 ## Reproduce the worked release
 
@@ -64,7 +64,7 @@ npm test
 npm run build
 ```
 
-The trace acceptance fixture delivers 10,000 unique spans plus 1,000 duplicates in seeded random order and verifies exactly 10,000 rows with correct parent links.
+The trace acceptance fixture delivers 10,000 unique spans plus 1,000 duplicates in seeded random order and verifies exactly 10,000 rows with correct parent links. The migration test requires `LLM_EVAL_TEST_DATABASE_URL` and creates and drops only a unique temporary schema; it never drops the `public` schema.
 
 ## CI gate
 
