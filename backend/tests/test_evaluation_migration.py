@@ -221,3 +221,85 @@ def test_decision_initiator_upgrade_backfill_default_and_downgrade(
     assert "identifiers_withheld" not in {
         column["name"] for column in inspect(migration_engine).get_columns("case_execution")
     }
+
+
+def test_calibration_prompt_pins_upgrade_legacy_rows_and_downgrade(
+    migration_engine: Engine,
+) -> None:
+    config = _alembic_config(migration_engine.url)
+    command.upgrade(config, "0003_decision_initiator")
+    with migration_engine.begin() as connection:
+        connection.execute(
+            text(
+                """
+                INSERT INTO calibration
+                    (tenant_id, id, grader_revision, rubric_revision, metrics,
+                     sample_size, held_out_agreement, created_by)
+                VALUES
+                    ('tenant-a', 'calibration-legacy', 'grader-1', 3,
+                     '{"automated_quality_approval": true}'::jsonb,
+                     100, 1.0, 'reviewer')
+                """
+            )
+        )
+
+    command.upgrade(config, "0004_calibration_prompt_pins")
+    columns = {
+        column["name"]: column
+        for column in inspect(migration_engine).get_columns("calibration")
+    }
+    assert columns["baseline_prompt_revision"]["nullable"] is True
+    assert columns["candidate_prompt_revision"]["nullable"] is True
+    with migration_engine.connect() as connection:
+        legacy = connection.execute(
+            text(
+                "SELECT baseline_prompt_revision, candidate_prompt_revision "
+                "FROM calibration WHERE tenant_id = 'tenant-a' "
+                "AND id = 'calibration-legacy'"
+            )
+        ).one()
+        assert tuple(legacy) == (None, None)
+        connection.execute(
+            text(
+                """
+                INSERT INTO calibration
+                    (tenant_id, id, grader_revision, rubric_revision,
+                     baseline_prompt_revision, candidate_prompt_revision, metrics,
+                     sample_size, held_out_agreement, created_by)
+                VALUES
+                    ('tenant-a', 'calibration-pinned', 'grader-1', 3,
+                     'prompt-1', 'prompt-2',
+                     '{"automated_quality_approval": true}'::jsonb,
+                     100, 1.0, 'reviewer')
+                """
+            )
+        )
+        connection.commit()
+    indexes = {
+        index["name"]: index["column_names"]
+        for index in inspect(migration_engine).get_indexes("calibration")
+    }
+    assert indexes["ix_calibration_pins"] == [
+        "tenant_id",
+        "grader_revision",
+        "rubric_revision",
+        "baseline_prompt_revision",
+        "candidate_prompt_revision",
+    ]
+
+    command.downgrade(config, "0003_decision_initiator")
+    columns = {
+        column["name"]
+        for column in inspect(migration_engine).get_columns("calibration")
+    }
+    assert "baseline_prompt_revision" not in columns
+    assert "candidate_prompt_revision" not in columns
+    indexes = {
+        index["name"]: index["column_names"]
+        for index in inspect(migration_engine).get_indexes("calibration")
+    }
+    assert indexes["ix_calibration_pins"] == [
+        "tenant_id",
+        "grader_revision",
+        "rubric_revision",
+    ]

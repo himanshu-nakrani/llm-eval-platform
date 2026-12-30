@@ -40,6 +40,8 @@ class CalibrationCreateRequest(BaseModel):
 
     grader_revision: str = Field(min_length=1, max_length=128)
     rubric_revision: int = Field(ge=0)
+    baseline_prompt_revision: str = Field(min_length=1, max_length=128)
+    candidate_prompt_revision: str = Field(min_length=1, max_length=128)
     examples: list[CalibrationExample] = Field(
         min_length=CALIBRATION_SAMPLE_SIZE,
         max_length=CALIBRATION_SAMPLE_SIZE,
@@ -73,6 +75,8 @@ async def post_calibration(
                 created_by=identity.reviewer_id,
                 grader_revision=payload.grader_revision,
                 rubric_revision=payload.rubric_revision,
+                baseline_prompt_revision=payload.baseline_prompt_revision,
+                candidate_prompt_revision=payload.candidate_prompt_revision,
                 examples=[
                     example.model_dump(mode="json")
                     for example in payload.examples
@@ -89,6 +93,8 @@ async def post_calibration(
 def get_latest_calibration(
     grader_revision: str = Query(min_length=1, max_length=128),
     rubric_revision: int = Query(ge=0),
+    baseline_prompt_revision: str = Query(min_length=1, max_length=128),
+    candidate_prompt_revision: str = Query(min_length=1, max_length=128),
     identity: Identity = Depends(require_roles("reader", "reviewer")),
     session: Session = Depends(get_db),
 ) -> dict[str, object]:
@@ -97,6 +103,8 @@ def get_latest_calibration(
         tenant_id=identity.tenant_id,
         grader_revision=grader_revision,
         rubric_revision=rubric_revision,
+        baseline_prompt_revision=baseline_prompt_revision,
+        candidate_prompt_revision=candidate_prompt_revision,
     )
     if calibration is None:
         raise APIError(404, "not_found", "Calibration not found")

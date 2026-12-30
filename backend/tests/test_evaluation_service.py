@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Barrier, BrokenBarrierError, Lock
 from uuid import uuid4
 import importlib.util
 
@@ -283,6 +285,59 @@ def test_restart_at_half_cases_does_not_double_count(engine, monkeypatch):
             assert session.query(CaseExecution).filter_by(tenant_id=tenant_id).count() == 4
             assert session.query(Score).filter_by(tenant_id=tenant_id).count() == 4
             assert session.query(Decision).filter_by(tenant_id=tenant_id).count() == 1
+    finally:
+        _cleanup(engine, tenant_id)
+
+
+def test_concurrent_workers_make_exactly_one_adapter_call_per_claimed_execution(
+    engine, monkeypatch
+):
+    tenant_id = f"concurrent-claim-{uuid4().hex}"
+    request = _seed(
+        engine,
+        tenant_id,
+        [_small_case()],
+        {arm: _small_outputs() for arm in ("baseline", "candidate")},
+    )
+    run_id = _create(engine, tenant_id, request)
+    # Isolate one execution so the assertion is exactly one provider call,
+    # rather than one call for each of the two arms.
+    with Session(engine) as session:
+        with session.begin():
+            candidate = session.query(CaseExecution).filter_by(
+                tenant_id=tenant_id, run_id=run_id, arm="candidate"
+            ).one()
+            session.delete(candidate)
+
+    real_produce = service._produce_output
+    start_barrier = Barrier(2)
+    adapter_barrier = Barrier(2)
+    calls = []
+    calls_lock = Lock()
+
+    def produce(*args, **kwargs):
+        with calls_lock:
+            calls.append(kwargs["arm_name"])
+        try:
+            # Unfixed workers both enter here and satisfy the barrier.  A
+            # database row claim held through persistence lets only one enter;
+            # its timeout then releases that worker to finish the claim.
+            adapter_barrier.wait(timeout=2)
+        except BrokenBarrierError:
+            pass
+        return real_produce(*args, **kwargs)
+
+    def worker():
+        start_barrier.wait(timeout=10)
+        return execute_run(tenant_id, run_id, engine=engine)
+
+    monkeypatch.setattr(service, "_produce_output", produce)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(worker) for _ in range(2)]
+            for future in futures:
+                future.result(timeout=15)
+        assert calls == ["baseline"]
     finally:
         _cleanup(engine, tenant_id)
 
@@ -784,6 +839,8 @@ def test_latest_calibration_kill_switch_and_nonmandatory_gap(engine, monkeypatch
                         id=f"calibration-{suffix}",
                         grader_revision="grader-1",
                         rubric_revision=3,
+                        baseline_prompt_revision="prompt-1",
+                        candidate_prompt_revision="prompt-2",
                         sample_size=100,
                         held_out_agreement=agreement,
                         metrics={"automated_quality_approval": True},

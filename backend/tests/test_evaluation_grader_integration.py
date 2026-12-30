@@ -87,6 +87,8 @@ def _add_calibration(engine, tenant_id: str, agreement: float = 0.95) -> None:
                     id=f"calibration-{uuid4().hex}",
                     grader_revision="grader-1",
                     rubric_revision=3,
+                    baseline_prompt_revision="prompt-1",
+                    candidate_prompt_revision="prompt-2",
                     sample_size=100,
                     held_out_agreement=agreement,
                     metrics={"automated_quality_approval": agreement >= 0.85},
@@ -289,6 +291,36 @@ def test_missing_and_degraded_calibration_kill_switch_has_zero_gateway_calls(eng
                     assert session.query(Decision).filter_by(tenant_id=tenant_id).count() == 1
         finally:
             _cleanup(engine, tenant_id)
+
+
+def test_frozen_arm_prompt_revisions_are_passed_to_calibration_checks(
+    engine, monkeypatch
+) -> None:
+    tenant_id = f"calibration-prompts-{uuid4().hex}"
+    request = _seed(
+        engine,
+        tenant_id,
+        [_model_case()],
+        _model_outputs("case-1"),
+    )
+    run_id = _create(engine, tenant_id, request)
+    calibration_calls = []
+
+    def disabled_calibration(**kwargs):
+        calibration_calls.append(kwargs)
+        return False
+
+    monkeypatch.setattr(service, "automated_quality_enabled", disabled_calibration)
+    monkeypatch.setattr(service, "latest_calibration", lambda *args, **kwargs: None)
+    try:
+        result = execute_run(tenant_id, run_id, engine=engine)
+        assert result["decision"] == "needs_review"
+        assert calibration_calls
+        for call in calibration_calls:
+            assert call["baseline_prompt_revision"] == "prompt-1"
+            assert call["candidate_prompt_revision"] == "prompt-2"
+    finally:
+        _cleanup(engine, tenant_id)
 
 
 def test_deterministic_only_ignores_calibration_and_gateway_configuration(engine, monkeypatch):

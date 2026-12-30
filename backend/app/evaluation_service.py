@@ -705,6 +705,18 @@ def _arm_for_run(run: EvalRun, arm_name: str) -> Mapping[str, Any]:
     return run.baseline if arm_name == "baseline" else run.candidate
 
 
+def _prompt_revisions(run: EvalRun) -> tuple[str | None, str | None]:
+    """Return the frozen arm prompt pins, rejecting malformed legacy pins."""
+
+    revisions: list[str | None] = []
+    for arm_name in ("baseline", "candidate"):
+        value = _arm_for_run(run, arm_name).get("prompt_revision")
+        revisions.append(
+            value if isinstance(value, str) and value.strip() else None
+        )
+    return revisions[0], revisions[1]
+
+
 _MODEL_CHECK_RULES = frozenset({"nuance_checks", "model_checks"})
 _GRADER_NO_HTTP_REASONS = frozenset(
     {"grader_not_configured", "invalid_grader_configuration", "invalid_grader_request"}
@@ -787,7 +799,7 @@ def _produce_output(
     adapter_type = adapter.get("type")
     if adapter_type == "fixture":
         ref = adapter.get("ref")
-        with session.begin():
+        with session.begin_nested():
             fixture = get_fixture(session, tenant_id=tenant_id, ref=ref)
             content = fixture.content if fixture is not None else None
         if not isinstance(content, Mapping):
@@ -989,7 +1001,7 @@ def _save_produced_output(
     output: ArmOutput | None,
     error: str | None,
 ) -> None:
-    with session.begin():
+    with session.begin_nested():
         current = session.scalar(
             _execution_statement(
                 tenant_id, run.id, case.id, execution.arm, execution.attempt
@@ -1125,7 +1137,7 @@ def _save_recovered_output(
 ) -> None:
     """Finish a stale running row without calling its adapter a second time."""
 
-    with session.begin():
+    with session.begin_nested():
         current = session.scalar(
             _execution_statement(
                 tenant_id, run.id, case.id, execution.arm, execution.attempt
@@ -1401,17 +1413,24 @@ def _grade_model_pairs(session: Session, *, tenant_id: str, run_id: str) -> None
                 )
                 continue
 
+            baseline_prompt_revision, candidate_prompt_revision = _prompt_revisions(
+                locked_run
+            )
             if not automated_quality_enabled(
                 session=session,
                 tenant_id=tenant_id,
                 grader_revision=locked_run.grader_revision,
                 rubric_revision=locked_run.rubric_revision,
+                baseline_prompt_revision=baseline_prompt_revision,
+                candidate_prompt_revision=candidate_prompt_revision,
             ):
                 calibration = latest_calibration(
                     session,
                     tenant_id=tenant_id,
                     grader_revision=locked_run.grader_revision,
                     rubric_revision=locked_run.rubric_revision,
+                    baseline_prompt_revision=baseline_prompt_revision,
+                    candidate_prompt_revision=candidate_prompt_revision,
                 )
                 reason = "calibration_required" if calibration is None else "calibration_degraded"
                 _append_model_pair(
@@ -1572,11 +1591,11 @@ def execute_run(
 ) -> dict[str, Any] | None:
     """Execute/resume one run using a new Session.
 
-    Only queued and stale running rows are claimed.  Completed and failed
-    terminal rows are not called again.  A stale row with an existing Score is
-    finalized from that append-only record; otherwise the adapter is resumed
-    because raw output is deliberately not persisted.  The composite execution
-    key and Score key make retries safe.
+    The execution row lock is the database claim and remains held through the
+    adapter call and atomic output/Score persistence.  A concurrent worker
+    waits for that transaction and then observes the terminal row instead of
+    calling the provider again.  A crash rolls back the uncommitted claim, so
+    restart recovery can resume a nonterminal row without its Score.
     """
 
     resolved_engine = engine if engine is not None else get_engine()
@@ -1601,16 +1620,23 @@ def execute_run(
 
         # Grouping by the persisted manifest, rather than re-reading the
         # mutable dataset pointer, is what freezes the run's case set.
-        work = [(execution.case_id, execution.case_revision, execution.arm, execution.attempt) for execution in executions]
+        work = [
+            (execution.case_id, execution.case_revision, execution.arm, execution.attempt)
+            for execution in executions
+        ]
         for case_id, case_revision, arm_name, attempt in work:
-            recovered = False
-            skip = False
             with session.begin():
                 execution = session.scalar(
-                    _execution_statement(tenant_id, run_id, case_id, arm_name, attempt).with_for_update()
+                    _execution_statement(
+                        tenant_id, run_id, case_id, arm_name, attempt
+                    )
+                    .with_for_update()
+                    # The manifest read populated this identity before another
+                    # worker committed.  Refresh after the lock wait so a stale
+                    # queued/running state cannot trigger a second adapter call.
+                    .execution_options(populate_existing=True)
                 )
                 if execution is None or execution.state in {"complete", "failed"}:
-                    skip = True
                     continue
                 current_run = session.scalar(
                     select(EvalRun).where(
@@ -1623,7 +1649,6 @@ def execute_run(
                     execution.provider_error = None
                     execution.completed_at = _now()
                     session.flush()
-                    skip = True
                     continue
                 expected_hash = _execution_request_hash(
                     current_run, case, arm_name, _arm_for_run(current_run, arm_name)
@@ -1641,7 +1666,6 @@ def execute_run(
                         case=case,
                         execution=execution,
                     )
-                    skip = True
                     continue
                 existing_score = session.scalar(
                     _score_statement(
@@ -1649,51 +1673,43 @@ def execute_run(
                     )
                 )
                 if execution.state == "running" and existing_score is not None:
-                    recovered = True
-                else:
-                    # No raw output is retained for an unapproved HTTP arm, so
-                    # a row without its atomic Score must be resumed rather
-                    # than reconstructed from incomplete metadata.
-                    execution.state = "running"
-                    execution.started_at = execution.started_at or _now()
-                    session.flush()
-                # Values needed outside the transaction are copied, not raw
-                # payloads logged or included in errors.
-                run_snapshot = current_run
-                case_snapshot = case
-                execution_snapshot = execution
-            if skip:
-                continue
-            if recovered:
-                _save_recovered_output(
+                    _save_recovered_output(
+                        session,
+                        tenant_id=tenant_id,
+                        run=current_run,
+                        case=case,
+                        execution=execution,
+                    )
+                    continue
+
+                # No raw output is retained for an unapproved HTTP arm, so a
+                # row without its atomic Score must be resumed rather than
+                # reconstructed from incomplete metadata.  The flush is not
+                # visible to other workers until the row lock is released.
+                execution.state = "running"
+                execution.started_at = execution.started_at or _now()
+                session.flush()
+                try:
+                    output, error = _produce_output(
+                        session,
+                        tenant_id=tenant_id,
+                        run=current_run,
+                        case=case,
+                        arm_name=arm_name,
+                    )
+                except Exception:
+                    # Adapter exceptions are deliberately converted to a fixed
+                    # category; exception text may contain secrets or raw input.
+                    output, error = None, "provider_error"
+                _save_produced_output(
                     session,
                     tenant_id=tenant_id,
-                    run=run_snapshot,
-                    case=case_snapshot,
-                    execution=execution_snapshot,
+                    run=current_run,
+                    case=case,
+                    execution=execution,
+                    output=output,
+                    error=error,
                 )
-                continue
-            try:
-                output, error = _produce_output(
-                    session,
-                    tenant_id=tenant_id,
-                    run=run_snapshot,
-                    case=case_snapshot,
-                    arm_name=arm_name,
-                )
-            except Exception:
-                # Adapter exceptions are deliberately converted to a fixed
-                # category; exception text may contain secrets or raw input.
-                output, error = None, "provider_error"
-            _save_produced_output(
-                session,
-                tenant_id=tenant_id,
-                run=run_snapshot,
-                case=case_snapshot,
-                execution=execution_snapshot,
-                output=output,
-                error=error,
-            )
 
         _grade_model_pairs(session, tenant_id=tenant_id, run_id=run_id)
         with session.begin():
@@ -2095,17 +2111,22 @@ def _calibration_review(
 ) -> tuple[bool, dict[str, Any] | None]:
     if not required:
         return False, None
+    baseline_prompt_revision, candidate_prompt_revision = _prompt_revisions(run)
     calibration = latest_calibration(
         session,
         tenant_id=run.tenant_id,
         grader_revision=run.grader_revision,
         rubric_revision=run.rubric_revision,
+        baseline_prompt_revision=baseline_prompt_revision,
+        candidate_prompt_revision=candidate_prompt_revision,
     )
     if automated_quality_enabled(
         session=session,
         tenant_id=run.tenant_id,
         grader_revision=run.grader_revision,
         rubric_revision=run.rubric_revision,
+        baseline_prompt_revision=baseline_prompt_revision,
+        candidate_prompt_revision=candidate_prompt_revision,
     ):
         return False, None
     observed = calibration.held_out_agreement if calibration is not None else None

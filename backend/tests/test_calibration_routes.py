@@ -117,6 +117,8 @@ def _payload() -> dict[str, Any]:
     return {
         "grader_revision": "grader-v3",
         "rubric_revision": 7,
+        "baseline_prompt_revision": "prompt-baseline-1",
+        "candidate_prompt_revision": "prompt-candidate-1",
         "examples": [
             {
                 "id": f"example-{index:03d}",
@@ -150,6 +152,8 @@ def test_post_persists_and_get_returns_tenant_scoped_calibration(
     assert response.status_code == 201
     body = response.json()
     assert body["sample_size"] == 100
+    assert body["baseline_prompt_revision"] == "prompt-baseline-1"
+    assert body["candidate_prompt_revision"] == "prompt-candidate-1"
     assert body["held_out_agreement"] == 1.0
     assert body["automated_quality_approval"] is True
     assert body["metrics"]["automated_quality_approval"] is True
@@ -162,6 +166,8 @@ def test_post_persists_and_get_returns_tenant_scoped_calibration(
     stored = session.calibrations[0]
     assert stored.tenant_id == "tenant-a"
     assert stored.created_by == body["created_by"]
+    assert stored.baseline_prompt_revision == "prompt-baseline-1"
+    assert stored.candidate_prompt_revision == "prompt-candidate-1"
 
     by_id = client.get(
         f"/v1/calibrations/{body['id']}",
@@ -172,7 +178,12 @@ def test_post_persists_and_get_returns_tenant_scoped_calibration(
 
     latest = client.get(
         "/v1/calibrations",
-        params={"grader_revision": "grader-v3", "rubric_revision": 7},
+        params={
+            "grader_revision": "grader-v3",
+            "rubric_revision": 7,
+            "baseline_prompt_revision": "prompt-baseline-1",
+            "candidate_prompt_revision": "prompt-candidate-1",
+        },
         headers={"X-API-Key": "reader-a"},
     )
     assert latest.status_code == 200
@@ -190,6 +201,8 @@ def test_idempotency_replays_exact_response_and_rejects_changed_body(
         "examples": payload["examples"],
         "rubric_revision": payload["rubric_revision"],
         "grader_revision": payload["grader_revision"],
+        "baseline_prompt_revision": payload["baseline_prompt_revision"],
+        "candidate_prompt_revision": payload["candidate_prompt_revision"],
     }
     replay = client.post(
         "/v1/calibrations",
@@ -237,6 +250,16 @@ def test_sample_size_and_unique_id_validation_do_not_append(
     assert session.calibrations == []
 
 
+def test_prompt_pins_are_required(
+    client: TestClient, session: FakeSession
+) -> None:
+    payload = _payload()
+    del payload["baseline_prompt_revision"]
+    response = _post(client, payload)
+    assert response.status_code == 422
+    assert session.calibrations == []
+
+
 def test_cross_tenant_ids_and_pins_return_404_and_keys_are_tenant_scoped(
     client: TestClient, session: FakeSession
 ) -> None:
@@ -250,7 +273,12 @@ def test_cross_tenant_ids_and_pins_return_404_and_keys_are_tenant_scoped(
     assert cross_tenant_get.status_code == 404
     cross_tenant_latest = client.get(
         "/v1/calibrations",
-        params={"grader_revision": "grader-v3", "rubric_revision": 7},
+        params={
+            "grader_revision": "grader-v3",
+            "rubric_revision": 7,
+            "baseline_prompt_revision": "prompt-baseline-1",
+            "candidate_prompt_revision": "prompt-candidate-1",
+        },
         headers={"X-API-Key": "reviewer-b"},
     )
     assert cross_tenant_latest.status_code == 404
@@ -284,11 +312,28 @@ def test_latest_query_uses_exact_pins_and_append_only_recency(
     other_pin = _post(
         client, other_pin_payload, idempotency_key="calibration-key-3"
     )
-    assert len({first.json()["id"], second.json()["id"], other_pin.json()["id"]}) == 3
+    other_prompt_payload = _payload()
+    other_prompt_payload["candidate_prompt_revision"] = "prompt-candidate-2"
+    other_prompt = _post(
+        client, other_prompt_payload, idempotency_key="calibration-key-4"
+    )
+    assert len(
+        {
+            first.json()["id"],
+            second.json()["id"],
+            other_pin.json()["id"],
+            other_prompt.json()["id"],
+        }
+    ) == 4
 
     latest = client.get(
         "/v1/calibrations",
-        params={"grader_revision": "grader-v3", "rubric_revision": 7},
+        params={
+            "grader_revision": "grader-v3",
+            "rubric_revision": 7,
+            "baseline_prompt_revision": "prompt-baseline-1",
+            "candidate_prompt_revision": "prompt-candidate-1",
+        },
         headers={"X-API-Key": "reader-a"},
     )
     assert latest.status_code == 200
@@ -296,7 +341,24 @@ def test_latest_query_uses_exact_pins_and_append_only_recency(
 
     missing = client.get(
         "/v1/calibrations",
-        params={"grader_revision": "grader-v3", "rubric_revision": 99},
+        params={
+            "grader_revision": "grader-v3",
+            "rubric_revision": 99,
+            "baseline_prompt_revision": "prompt-baseline-1",
+            "candidate_prompt_revision": "prompt-candidate-1",
+        },
         headers={"X-API-Key": "reader-a"},
     )
     assert missing.status_code == 404
+
+    wrong_prompt = client.get(
+        "/v1/calibrations",
+        params={
+            "grader_revision": "grader-v3",
+            "rubric_revision": 7,
+            "baseline_prompt_revision": "prompt-missing",
+            "candidate_prompt_revision": "prompt-candidate-1",
+        },
+        headers={"X-API-Key": "reader-a"},
+    )
+    assert wrong_prompt.status_code == 404

@@ -450,7 +450,7 @@ class CaseExecution(TenantMixin, CreatedAtMixin, UpdatedAtMixin, Base):
 
 
 class Calibration(TenantMixin, CreatedAtMixin, Base):
-    """Append-only grader/rubric calibration result and its audit actor."""
+    """Append-only grader/rubric/prompt-pair calibration and its audit actor."""
 
     __tablename__ = "calibration"
     __table_args__ = (
@@ -460,12 +460,18 @@ class Calibration(TenantMixin, CreatedAtMixin, Base):
             "tenant_id",
             "grader_revision",
             "rubric_revision",
+            "baseline_prompt_revision",
+            "candidate_prompt_revision",
         ),
     )
 
     id: Mapped[str] = mapped_column(String(128))
     grader_revision: Mapped[str] = mapped_column(String(128), nullable=False)
     rubric_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Nullable solely so pre-prompt-pin rows can remain as non-approving audit
+    # history.  Creation and exact lookup require both revisions.
+    baseline_prompt_revision: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    candidate_prompt_revision: Mapped[str | None] = mapped_column(String(128), nullable=True)
     metrics: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     sample_size: Mapped[int] = mapped_column(Integer, nullable=False)
     held_out_agreement: Mapped[float | None] = mapped_column(Float)

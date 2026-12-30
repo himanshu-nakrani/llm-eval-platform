@@ -20,6 +20,10 @@ AUTOMATED_QUALITY_THRESHOLD = 0.85
 Example = Mapping[str, Any]
 
 
+def _valid_prompt_revision(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
 def _validate_examples(examples: Sequence[Example]) -> None:
     if len(examples) != CALIBRATION_SAMPLE_SIZE:
         raise ValueError("Exactly 100 calibration examples are required")
@@ -139,6 +143,8 @@ def create_calibration(
     created_by: str,
     grader_revision: str,
     rubric_revision: int,
+    baseline_prompt_revision: str,
+    candidate_prompt_revision: str,
     examples: Sequence[Example],
 ) -> Calibration:
     """Append a calibration row; the caller owns the transaction boundary."""
@@ -153,6 +159,10 @@ def create_calibration(
         raise ValueError("A non-negative rubric revision is required")
     if not isinstance(created_by, str) or not created_by:
         raise ValueError("A server-resolved creator is required")
+    if not _valid_prompt_revision(baseline_prompt_revision) or not _valid_prompt_revision(
+        candidate_prompt_revision
+    ):
+        raise ValueError("Baseline and candidate prompt revisions are required")
 
     metrics = compute_calibration_metrics(tenant_id, examples)
     calibration = Calibration(
@@ -160,6 +170,8 @@ def create_calibration(
         id=f"calibration_{uuid4().hex}",
         grader_revision=grader_revision,
         rubric_revision=rubric_revision,
+        baseline_prompt_revision=baseline_prompt_revision,
+        candidate_prompt_revision=candidate_prompt_revision,
         sample_size=CALIBRATION_SAMPLE_SIZE,
         held_out_agreement=metrics["held_out_agreement"],
         metrics=metrics,
@@ -176,21 +188,36 @@ def latest_calibration(
     tenant_id: str,
     grader_revision: str,
     rubric_revision: int,
+    baseline_prompt_revision: str | None,
+    candidate_prompt_revision: str | None,
 ) -> Calibration | None:
-    """Return the latest append-only result for the exact grader/rubric pins."""
+    """Return the latest result for the exact grader/rubric/prompt pins."""
 
+    if not _valid_prompt_revision(baseline_prompt_revision) or not _valid_prompt_revision(
+        candidate_prompt_revision
+    ):
+        return None
     statement = (
         select(Calibration)
         .where(
             Calibration.tenant_id == tenant_id,
             Calibration.grader_revision == grader_revision,
             Calibration.rubric_revision == rubric_revision,
+            Calibration.baseline_prompt_revision == baseline_prompt_revision,
+            Calibration.candidate_prompt_revision == candidate_prompt_revision,
         )
         .order_by(Calibration.created_at.desc(), Calibration.id.desc())
         .limit(1)
     )
     calibration = session.scalar(statement)
-    if calibration is None or calibration.tenant_id != tenant_id:
+    if (
+        calibration is None
+        or calibration.tenant_id != tenant_id
+        or calibration.grader_revision != grader_revision
+        or calibration.rubric_revision != rubric_revision
+        or calibration.baseline_prompt_revision != baseline_prompt_revision
+        or calibration.candidate_prompt_revision != candidate_prompt_revision
+    ):
         return None
     return calibration
 
@@ -201,6 +228,8 @@ def automated_quality_enabled(
     tenant_id: str,
     grader_revision: str,
     rubric_revision: int,
+    baseline_prompt_revision: str | None,
+    candidate_prompt_revision: str | None,
 ) -> bool:
     """Fail closed when calibration is missing, malformed, or below threshold."""
 
@@ -209,6 +238,8 @@ def automated_quality_enabled(
         tenant_id=tenant_id,
         grader_revision=grader_revision,
         rubric_revision=rubric_revision,
+        baseline_prompt_revision=baseline_prompt_revision,
+        candidate_prompt_revision=candidate_prompt_revision,
     )
     if calibration is None:
         return False
@@ -239,6 +270,8 @@ def calibration_to_dict(calibration: Calibration) -> dict[str, Any]:
         "id": calibration.id,
         "grader_revision": calibration.grader_revision,
         "rubric_revision": calibration.rubric_revision,
+        "baseline_prompt_revision": calibration.baseline_prompt_revision,
+        "candidate_prompt_revision": calibration.candidate_prompt_revision,
         "sample_size": calibration.sample_size,
         "held_out_agreement": calibration.held_out_agreement,
         "metrics": calibration.metrics,
