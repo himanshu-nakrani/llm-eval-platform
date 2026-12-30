@@ -3,7 +3,14 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 
 import { ApiError } from "@/lib/errors";
+import {
+  workbenchIdentitySchema,
+  type WorkbenchIdentity,
+} from "@/lib/identity";
+import { getSession } from "@/lib/session";
 import type {
+  Calibration,
+  CalibrationCreateRequest,
   CaseInput,
   Dataset,
   DatasetDetail,
@@ -30,7 +37,7 @@ interface ApiRequestInit extends RequestInit {
   idempotencyKey?: string;
 }
 
-function requiredEnv(name: "API_URL" | "API_KEY"): string {
+function requiredEnv(name: "API_URL"): string {
   const value = process.env[name];
   if (!value) {
     throw new ApiError(
@@ -73,15 +80,16 @@ function errorBody(body: unknown): {
   };
 }
 
-export async function apiFetch<T>(
+async function fetchWithApiKey<T>(
   path: string,
+  apiKey: string,
   init: ApiRequestInit = {},
 ): Promise<T> {
   const { idempotencyKey, headers: suppliedHeaders, ...requestInit } = init;
   const method = (requestInit.method ?? "GET").toUpperCase();
   const headers = new Headers(suppliedHeaders);
   headers.set("Accept", "application/json");
-  headers.set("X-API-Key", requiredEnv("API_KEY"));
+  headers.set("X-API-Key", apiKey);
   if (requestInit.body != null && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
@@ -136,6 +144,27 @@ export async function apiFetch<T>(
   }
 
   return body as T;
+}
+
+export async function apiFetch<T>(
+  path: string,
+  init: ApiRequestInit = {},
+): Promise<T> {
+  const session = await getSession();
+  if (!session) {
+    throw new ApiError(
+      401,
+      "unauthorized",
+      "Your workbench session is missing, invalid, or expired. Sign in again.",
+      null,
+    );
+  }
+  return fetchWithApiKey<T>(path, session.apiKey, init);
+}
+
+export async function verifyApiKey(apiKey: string): Promise<WorkbenchIdentity> {
+  const body = await fetchWithApiKey<unknown>("/whoami", apiKey);
+  return workbenchIdentitySchema.parse(body);
 }
 
 function post<T>(path: string, body: unknown, idempotencyKey?: string): Promise<T> {
@@ -211,6 +240,28 @@ export function createFixture(
   idempotencyKey?: string,
 ): Promise<FixtureResponse> {
   return post("/fixtures", request, idempotencyKey);
+}
+
+export function createCalibration(
+  request: CalibrationCreateRequest,
+  idempotencyKey?: string,
+): Promise<Calibration> {
+  return post("/calibrations", request, idempotencyKey);
+}
+
+export function getLatestCalibration(
+  graderRevision: string,
+  rubricRevision: number,
+): Promise<Calibration> {
+  const query = new URLSearchParams({
+    grader_revision: graderRevision,
+    rubric_revision: String(rubricRevision),
+  });
+  return apiFetch(`/calibrations?${query.toString()}`);
+}
+
+export function getCalibration(calibrationId: string): Promise<Calibration> {
+  return apiFetch(`/calibrations/${encodeURIComponent(calibrationId)}`);
 }
 
 export function getEvaluations(): Promise<EvaluationListResponse> {

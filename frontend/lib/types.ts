@@ -1,3 +1,5 @@
+export type { WorkbenchIdentity } from "@/lib/identity";
+
 export type JsonObject = Record<string, unknown>;
 export type RunState = "queued" | "running" | "complete" | "failed";
 export type DecisionValue = "pending" | "allowed" | "blocked" | "needs_review";
@@ -149,7 +151,7 @@ export interface ArmPin {
   prompt_revision: string;
   model: string;
   provider_revision: string;
-  tool_fixtures?: JsonObject;
+  tool_fixtures?: Record<string, `sha256:${string}`>;
   adapter: ArmAdapter;
 }
 
@@ -319,6 +321,66 @@ export interface ReviewRequest {
   run_id: string;
   adjudicated_value: "pass" | "fail";
   reason: string;
+}
+
+export type CalibrationOutcome = "pass" | "fail";
+
+export interface CalibrationExample {
+  id: string;
+  category: string;
+  expected: CalibrationOutcome;
+  predicted: CalibrationOutcome;
+}
+
+export interface CalibrationCreateRequest {
+  grader_revision: string;
+  rubric_revision: number;
+  examples: CalibrationExample[];
+}
+
+export interface CalibrationConfusionMatrix {
+  expected_pass: {
+    predicted_pass: number;
+    predicted_fail: number;
+  };
+  expected_fail: {
+    predicted_pass: number;
+    predicted_fail: number;
+  };
+}
+
+export interface CalibrationCategoryMetrics {
+  agreement: number;
+  agreements: number;
+  count: number;
+}
+
+export interface CalibrationMetrics {
+  overall_agreement: number;
+  calibration_agreement: number;
+  held_out_agreement: number;
+  overall_count: number;
+  calibration_count: number;
+  held_out_count: number;
+  confusion_matrix: CalibrationConfusionMatrix;
+  per_category: Record<string, CalibrationCategoryMetrics>;
+  split_ids: {
+    calibration: string[];
+    held_out: string[];
+  };
+  automated_quality_approval: boolean;
+}
+
+export interface Calibration {
+  id: string;
+  grader_revision: string;
+  rubric_revision: number;
+  sample_size: number;
+  held_out_agreement: number;
+  metrics: CalibrationMetrics;
+  automated_quality_approval: boolean;
+  created_by: string;
+  created_at: string | null;
 }
 
 export interface ActionState {

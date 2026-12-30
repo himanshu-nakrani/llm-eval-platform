@@ -190,6 +190,56 @@ code {
   outline-color: #f3bd5f;
 }
 
+.header-menu,
+.auth-controls {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.auth-identity {
+  display: grid;
+  color: #d8e6e9;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  text-align: right;
+}
+
+.auth-identity strong {
+  color: #ffffff;
+  font-size: 0.82rem;
+}
+
+.auth-login,
+.auth-logout {
+  padding: 0.55rem 0.75rem;
+  border: 1px solid #69b9b7;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: #ffffff;
+  cursor: pointer;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.auth-login:hover,
+.auth-logout:hover {
+  background: rgb(255 255 255 / 8%);
+}
+
+.login-layout {
+  display: grid;
+  justify-items: center;
+  padding-top: 2rem;
+}
+
+.login-panel {
+  width: min(100%, 34rem);
+  display: grid;
+  gap: 1.5rem;
+}
+
 .site-main {
   width: min(1440px, calc(100% - 3rem));
   min-height: calc(100vh - 11rem);
@@ -1086,6 +1136,22 @@ progress {
   .main-nav {
     width: 100%;
     overflow-x: auto;
+  }
+
+  .header-menu {
+    width: 100%;
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+
+  .auth-controls {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .auth-identity {
+    text-align: left;
   }
 }
 

@@ -21,7 +21,12 @@ export default async function OverviewPage() {
         eyebrow="Private evaluation and observability"
         title="Release evidence, from trace to gate"
         description="Inspect redacted request paths, freeze paired dataset revisions, and explain every allow, block, or review outcome."
-        actions={<Link className="button button-primary" href="/evaluations">Open evaluations</Link>}
+        actions={
+          <div className="button-row">
+            <Link className="button button-primary" href="/evaluations">Open evaluations</Link>
+            <Link className="button button-secondary" href="/calibrations">Grader calibration</Link>
+          </div>
+        }
       />
 
       <section className="workflow-grid" aria-label="Release evidence workflow">

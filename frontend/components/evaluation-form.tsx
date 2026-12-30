@@ -40,7 +40,11 @@ function ArmFields({ prefix, title }: { prefix: "baseline" | "candidate"; title:
           defaultValue="{}"
           rows={5}
           spellCheck={false}
+          aria-describedby={`${prefix}-tools-help`}
         />
+        <small id={`${prefix}-tools-help`}>
+          Map tool names to existing sha256: references with exactly 64 lowercase hexadecimal characters. Inline content and nested values are rejected; an empty {"{}"} object is valid.
+        </small>
       </div>
       <div className="field">
         <label htmlFor={`${prefix}-adapter`}>Arm adapter JSON</label>
@@ -55,7 +59,7 @@ function ArmFields({ prefix, title }: { prefix: "baseline" | "candidate"; title:
           aria-describedby={`${prefix}-adapter-help`}
         />
         <small id={`${prefix}-adapter-help`}>
-          Use {"{\"type\":\"fixture\",\"ref\":\"sha256:…\"}"} or {"{\"type\":\"http\",\"url\":\"https://…\"}"}. The selected adapter is frozen into this run.
+          Use {"{\"type\":\"fixture\",\"ref\":\"sha256:…\"}"} or {"{\"type\":\"http\",\"url\":\"https://…\"}"}. HTTP URLs must not include username or password credentials. The selected adapter is frozen into this run.
         </small>
       </div>
     </fieldset>

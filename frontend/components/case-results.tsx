@@ -1,6 +1,8 @@
 import Link from "next/link";
 
-import { Badge, EmptyState, JsonBlock } from "@/components/ui";
+import { Badge, EmptyState } from "@/components/ui";
+import { ScoreEvidence } from "@/components/score-evidence";
+import { formatScoreValue, safeProviderError } from "@/lib/governed";
 import {
   armPass,
   caseReviews,
@@ -26,7 +28,7 @@ function ArmResultCell({
       <Badge tone={pass === undefined ? "neutral" : pass ? "positive" : "critical"}>{passLabel(pass)}</Badge>
       {armResult?.latency_ms !== undefined ? <small>{formatMilliseconds(armResult.latency_ms)}</small> : null}
       {armResult?.cost !== undefined ? <small>Cost {formatCost(armResult.cost)}</small> : null}
-      {armResult?.provider_error ? <small className="text-warning">{armResult.provider_error}</small> : null}
+      {armResult?.provider_error ? <small className="text-warning">{safeProviderError(armResult.provider_error)}</small> : null}
     </div>
   );
 }
@@ -76,9 +78,9 @@ export function CaseResults({ detail }: { detail: EvaluationDetail }) {
                           <ul className="evidence-list">
                             {scores.map((score, scoreIndex) => (
                               <li key={`${score.arm}-${score.check_kind}-${score.attempt ?? 0}-${scoreIndex}`}>
-                                <div className="badge-row"><Badge tone="info">{score.arm}</Badge><Badge>{score.check_kind}</Badge><strong>{score.value === null ? "Not reported" : String(score.value)}</strong></div>
+                                <div className="badge-row"><Badge tone="info">{score.arm}</Badge><Badge>{score.check_kind}</Badge><strong>{formatScoreValue(score.value)}</strong></div>
                                 {score.grader_revision ? <small>Grader {score.grader_revision}{score.attempt === undefined ? "" : ` · attempt ${score.attempt}`}</small> : null}
-                                <JsonBlock value={score.evidence} label="Evidence" />
+                                <ScoreEvidence evidence={score.evidence} />
                               </li>
                             ))}
                           </ul>

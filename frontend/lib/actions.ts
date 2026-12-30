@@ -4,11 +4,19 @@ import { revalidatePath } from "next/cache";
 import { z, type ZodError } from "zod";
 
 import {
+  CalibrationValidationError,
+  calibrationPinsSchema,
+  calibrationValidationMessage,
+  parseCalibrationRequest,
+} from "@/components/calibration-validation";
+import {
+  createCalibration,
   createDataset,
   createDatasetRevision,
   createEvaluation,
   createFixture,
   createReview,
+  getLatestCalibration,
 } from "@/lib/api";
 import { ApiError } from "@/lib/errors";
 import type { ActionState, CaseInput, EvaluationRequest } from "@/lib/types";
@@ -18,6 +26,15 @@ class ActionInputError extends Error {}
 const jsonObjectSchema = z.record(z.unknown());
 const requiredString = z.string().trim().min(1);
 const positiveInteger = z.number().int().positive();
+const fixtureReferenceSchema = z.custom<`sha256:${string}`>(
+  (value) =>
+    typeof value === "string" && /^sha256:[0-9a-f]{64}$/.test(value),
+  {
+    message:
+      "Tool fixture values must be sha256: references followed by exactly 64 lowercase hexadecimal characters; inline content is not allowed",
+  },
+);
+const toolFixturesSchema = z.record(fixtureReferenceSchema);
 
 const caseSchema = z
   .object({
@@ -45,7 +62,16 @@ const adapterSchema = z.discriminatedUnion("type", [
         .url()
         .refine((value) => /^https?:\/\//i.test(value), {
           message: "HTTP adapter URLs must use http or https",
-        }),
+        })
+        .refine(
+          (value) => {
+            const url = new URL(value);
+            return !url.username && !url.password;
+          },
+          {
+            message: "HTTP adapter URLs must not include username or password credentials",
+          },
+        ),
     })
     .strict(),
 ]);
@@ -56,7 +82,7 @@ const armSchema = z
     prompt_revision: requiredString,
     model: requiredString,
     provider_revision: requiredString,
-    tool_fixtures: jsonObjectSchema.optional(),
+    tool_fixtures: toolFixturesSchema.optional(),
     adapter: adapterSchema,
   })
   .strict();
@@ -328,6 +354,58 @@ export async function createReviewAction(
       status: "success",
       message: `Adjudication ${review.id} appended for ${review.case_id}. Automated scores are unchanged.`,
       href: `/evaluations/${encodeURIComponent(input.run_id)}`,
+    };
+  } catch (error) {
+    return mutationError(error);
+  }
+}
+
+export async function createCalibrationAction(
+  _previousState: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  try {
+    const input = parseCalibrationRequest(
+      readString(formData, "grader_revision"),
+      readNumber(formData, "rubric_revision", "Rubric revision"),
+      readString(formData, "examples"),
+    );
+    const calibration = await createCalibration(input);
+    revalidatePath("/calibrations");
+    revalidatePath(`/calibrations/${calibration.id}`);
+    return {
+      status: "success",
+      message: `Calibration ${calibration.id} persisted. Open the report for its computed agreement and approval state.`,
+      href: `/calibrations/${encodeURIComponent(calibration.id)}`,
+    };
+  } catch (error) {
+    if (error instanceof CalibrationValidationError) {
+      return { status: "error", message: error.message };
+    }
+    return mutationError(error);
+  }
+}
+
+export async function lookupLatestCalibrationAction(
+  _previousState: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  try {
+    const parsed = calibrationPinsSchema.safeParse({
+      grader_revision: readString(formData, "grader_revision"),
+      rubric_revision: readNumber(formData, "rubric_revision", "Rubric revision"),
+    });
+    if (!parsed.success) {
+      throw new ActionInputError(calibrationValidationMessage(parsed.error));
+    }
+    const calibration = await getLatestCalibration(
+      parsed.data.grader_revision,
+      parsed.data.rubric_revision,
+    );
+    return {
+      status: "success",
+      message: `Latest calibration ${calibration.id} found for the exact grader and rubric pins.`,
+      href: `/calibrations/${encodeURIComponent(calibration.id)}`,
     };
   } catch (error) {
     return mutationError(error);
