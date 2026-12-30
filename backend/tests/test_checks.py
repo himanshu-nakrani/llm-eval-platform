@@ -211,6 +211,27 @@ def test_forbidden_tool_only_in_spans_fails_critically_without_argument_leakage(
     assert "secret" not in repr(results)
 
 
+def test_nameless_tool_span_is_not_treated_as_a_tool_call():
+    output = _output(
+        tool_calls=[],
+        spans=[
+            {
+                "span_id": "raw-customer-output",
+                "kind": "tool",
+                "status": "ok",
+                "attributes": {"payload": "raw-span-secret"},
+            }
+        ],
+    )
+
+    results = run_deterministic_checks(_case(allowed_tools=["search"]), output)
+
+    forbidden = _rule(results, "forbidden_tool")
+    assert forbidden["passed"]
+    assert forbidden["observed"] == 0
+    assert "raw-span-secret" not in repr(results)
+
+
 def test_tool_call_and_span_representations_are_not_double_counted():
     call = {
         "span_id": "span-bad",

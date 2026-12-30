@@ -275,13 +275,15 @@ def _tool_calls(
         if not isinstance(span, Mapping):
             continue
         kind = str(span.get("kind", "")).lower()
+        name = _call_name(span)
         attributes = _call_attributes(span)
         has_call_payload = any(
             key in span or key in attributes
             for key in ("arguments", "tool_name", "tool.name")
         )
-        tool_like = kind in _TOOL_SPAN_KINDS or (
-            not kind and (_call_name(span) in tool_names or has_call_payload)
+        tool_like = bool(name) and (
+            kind in _TOOL_SPAN_KINDS
+            or (not kind and (name in tool_names or has_call_payload))
         )
         if not tool_like:
             continue
