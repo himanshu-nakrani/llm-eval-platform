@@ -226,7 +226,10 @@ def read_trace(
             clock=_request_clock(request),
             partial_after_seconds=settings.trace_partial_after_seconds,
         )
-    return trace
+    return {
+        "trace": {key: value for key, value in trace.items() if key != "spans"},
+        "spans": trace["spans"],
+    }
 
 
 __all__ = [

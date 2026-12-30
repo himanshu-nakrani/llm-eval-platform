@@ -223,7 +223,7 @@ def test_ingest_only_self_approval_cannot_persist_content(
         f"/v1/traces/{trace_id}", headers={"X-API-Key": "test-reviewer-key"}
     )
     assert detail.status_code == 200
-    assert detail.json()["payload_approved"] is False
+    assert detail.json()["trace"]["payload_approved"] is False
     assert detail.json()["spans"][0]["payload_approved"] is False
     assert detail.json()["spans"][0]["payload_ref"] is None
     assert "payload" not in detail.json()["spans"][0]
@@ -304,8 +304,8 @@ def test_unapproved_and_unredacted_payloads_never_reach_persistence_or_logs(
     detail = client.get(
         f"/v1/traces/{trace_id}", headers={"X-API-Key": "test-reviewer-key"}
     )
-    assert detail.json()["payload_approved"] is False
-    assert detail.json()["redaction_state"] == "unredacted"
+    assert detail.json()["trace"]["payload_approved"] is False
+    assert detail.json()["trace"]["redaction_state"] == "unredacted"
     assert first_marker not in detail.text
     assert second_marker not in detail.text
     assert caplog.text.find(first_marker) == -1
@@ -332,7 +332,7 @@ def test_reviewer_approved_redacted_payload_flow_remains_available(trace_env) ->
         f"/v1/traces/{trace_id}", headers={"X-API-Key": "test-reviewer-key"}
     )
     assert detail.status_code == 200
-    assert detail.json()["payload_approved"] is True
+    assert detail.json()["trace"]["payload_approved"] is True
     span = detail.json()["spans"][0]
     assert span["payload_ref"].startswith("sha256:")
     assert span["payload"] == {
@@ -395,7 +395,7 @@ def test_list_and_detail_include_ordered_spans_counts_and_governance(trace_env) 
         headers={"X-API-Key": "test-reviewer-key"},
     )
     assert detail.status_code == 200
-    assert detail.json()["span_count"] == 2
+    assert detail.json()["trace"]["span_count"] == 2
     assert [span["span_id"] for span in detail.json()["spans"]] == [
         "child",
         "root",
