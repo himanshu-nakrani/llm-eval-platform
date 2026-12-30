@@ -17,10 +17,7 @@ from app.main import create_app
 def settings() -> Settings:
     return Settings(
         _env_file=None,
-        database_url=os.environ.get(
-            "LLM_EVAL_TEST_DATABASE_URL",
-            "postgresql+psycopg://postgres:postgres@localhost:5432/llm_eval_test",
-        ),
+        database_url=os.environ.get("LLM_EVAL_TEST_DATABASE_URL"),
         llm_eval_api_keys={
             "test-reviewer-key": {
                 "tenant_id": "tenant-a",

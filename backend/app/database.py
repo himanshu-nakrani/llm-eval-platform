@@ -7,13 +7,14 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from app.config import Settings, ensure_postgresql_url, get_settings
+from app.config import Settings, get_settings, require_database_url
 
 
 def create_db_engine(settings: Settings | None = None) -> Engine:
     """Create a PostgreSQL engine; no alternate database fallback is permitted."""
 
-    database_url = ensure_postgresql_url((settings or get_settings()).database_url)
+    resolved_settings = settings or get_settings()
+    database_url = require_database_url(resolved_settings)
     return create_engine(
         database_url,
         pool_pre_ping=True,

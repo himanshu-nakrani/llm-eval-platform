@@ -8,8 +8,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
-DEFAULT_DATABASE_URL = "postgresql+psycopg://postgres:postgres@localhost:5432/llm_eval"
-
 
 class ApiKeyEntry(BaseModel):
     """Server-side identity configuration for one API key."""
@@ -74,14 +72,16 @@ class Settings(BaseSettings):
 
     app_name: str = "llm-eval-platform"
     environment: str = "development"
-    database_url: str = DEFAULT_DATABASE_URL
+    database_url: str | None = None
     llm_eval_api_keys: str = "{}"
     payload_ttl_days: int = Field(default=7, gt=0)
     trace_partial_after_seconds: int = Field(default=120, gt=0)
 
     @field_validator("database_url")
     @classmethod
-    def validate_database_url(cls, value: str) -> str:
+    def validate_database_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         return ensure_postgresql_url(value)
 
     @field_validator("llm_eval_api_keys", mode="before")
@@ -99,6 +99,18 @@ class Settings(BaseSettings):
     @property
     def api_key_entries(self) -> dict[str, ApiKeyEntry]:
         return parse_api_keys(self.llm_eval_api_keys)
+
+
+def require_database_url(settings: Settings) -> str:
+    """Require an explicit PostgreSQL URL at the connection boundary."""
+
+    value = settings.database_url
+    if value is None or not value.strip():
+        raise ValueError(
+            "DATABASE_URL is required; set it to a valid PostgreSQL URL "
+            "before connecting or running migrations"
+        )
+    return ensure_postgresql_url(value)
 
 
 @lru_cache(maxsize=1)

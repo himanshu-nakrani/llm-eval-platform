@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from app.calibration_routes import router as calibration_router
@@ -28,16 +29,24 @@ def create_app(
     should_recover = (
         settings is None if recover_on_startup is None else recover_on_startup
     )
-    engine = create_db_engine(resolved_settings)
+    engine: Engine | None = None
+
+    def get_or_create_engine() -> Engine:
+        nonlocal engine
+        if engine is None:
+            engine = create_db_engine(resolved_settings)
+            app.state.engine = engine
+        return engine
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         try:
             if should_recover:
-                resume_incomplete_runs(engine=engine)
+                resume_incomplete_runs(engine=get_or_create_engine())
             yield
         finally:
-            engine.dispose()
+            if engine is not None:
+                engine.dispose()
 
     app = FastAPI(
         title=resolved_settings.app_name,
@@ -48,12 +57,13 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.settings = resolved_settings
-    app.state.engine = engine
+    app.state.engine = None
+    app.state.get_engine = get_or_create_engine
     if settings is not None:
         app.dependency_overrides[get_settings] = lambda: settings
 
     def app_db() -> Iterator[Session]:
-        with Session(engine, expire_on_commit=False) as session:
+        with Session(get_or_create_engine(), expire_on_commit=False) as session:
             yield session
 
     app.dependency_overrides[get_db] = app_db

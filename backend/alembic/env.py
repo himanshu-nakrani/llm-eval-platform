@@ -4,7 +4,7 @@ from logging.config import fileConfig
 
 from alembic import context
 
-from app.config import ensure_postgresql_url, get_settings
+from app.config import get_settings, require_database_url
 from app.database import create_db_engine
 from app.models import Base
 
@@ -13,7 +13,7 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 settings = get_settings()
-database_url = ensure_postgresql_url(settings.database_url)
+database_url = require_database_url(settings)
 config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 target_metadata = Base.metadata
 
