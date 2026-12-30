@@ -6,7 +6,7 @@ import { SESSION_COOKIE } from "@/lib/auth-constants";
 const staticFilePattern =
   /\.(?:css|js|map|json|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|txt|xml)$/i;
 
-export function middleware(request: NextRequest) {
+export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   if (staticFilePattern.test(pathname)) {
     return NextResponse.next();

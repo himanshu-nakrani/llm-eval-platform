@@ -7,7 +7,7 @@ The full product contract is in [`docs/SPEC.md`](docs/SPEC.md).
 ## Stack
 
 - FastAPI, SQLAlchemy, PostgreSQL + pgvector, Alembic
-- Next.js 15, strict TypeScript, server-only API actions
+- Next.js 16, strict TypeScript, server-only API actions
 - Encrypted HTTP-only per-reviewer workbench sessions
 - Python CI client and GitHub Action
 
