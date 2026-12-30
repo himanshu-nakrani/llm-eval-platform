@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from llm_eval_ci import cli
+from llm_eval_ci.client import decision_exit_code
 from llm_eval_ci.errors import PublishError, UsageError
 from llm_eval_ci.github import publish_pr_comment
 from llm_eval_ci.models import DecisionResponse
@@ -14,10 +15,10 @@ from llm_eval_ci.report import render_markdown, resolve_report_url
 
 RAW_PAYLOAD = "RAW CUSTOMER INPUT: policy secret and private output"
 UNSAFE_VALUES = (
-    "raw-customer-output",
     "sk-live-rawSecret123",
-    "case_raw-customer-output",
     "case_sk-live-rawSecret123",
+    "api_key=raw-string-key",
+    "person@example.com",
 )
 
 
@@ -42,15 +43,15 @@ def unsafe_decision() -> DecisionResponse:
     rule = decision.failed_rules[0].model_copy(
         update={
             "rule": "sk-live-rawSecret123",
-            "slice": "raw-customer-output",
+            "slice": "api_key=raw-string-key",
             "example_case_ids": ["case_sk-live-rawSecret123"],
         }
     )
     return decision.model_copy(
         update={
-            "run_id": "raw-customer-output",
+            "run_id": "sk-live-rawSecret123",
             "failed_rules": [rule],
-            "example_case_ids": ["case_raw-customer-output"],
+            "example_case_ids": ["person@example.com"],
         }
     )
 
@@ -122,7 +123,7 @@ def test_markdown_redacts_unsafe_constructed_metadata() -> None:
     markdown = render_markdown(decision, "https://reports.test/run", secrets=["super-secret"])
 
     assert "super-secret" not in markdown
-    assert "[redacted]" in markdown
+    assert "***" in markdown
 
 
 @pytest.mark.parametrize("source", ["api", "template"])
@@ -132,7 +133,6 @@ def test_markdown_redacts_unsafe_constructed_metadata() -> None:
         "https://reports.test/evaluations/run_123?api_key=raw-string-key",
         "https://reports.test/evaluations/run_123#access_token=raw-string-token",
         "https://user:pass@reports.test/evaluations/run_123",
-        "https://reports.test/raw-customer-output",
         "https://reports.test/sk-live-rawSecret123",
     ],
 )
@@ -149,6 +149,18 @@ def test_report_urls_fail_closed_without_echo(source: str, url: str) -> None:
 
 
 def test_report_url_templates_preserve_safe_paths_and_run_substitution() -> None:
+    assert resolve_report_url(
+        "https://api.example.com/api/v1",
+        "run_123",
+        None,
+        (),
+    ) == "https://api.example.com/api/v1"
+    assert resolve_report_url(
+        "https://example.com/api",
+        "run_123",
+        None,
+        (),
+    ) == "https://example.com/api"
     assert resolve_report_url(
         "https://eval.test/v1/evaluations/run_123",
         "run_123",
@@ -172,6 +184,35 @@ def test_markdown_never_renders_malicious_decision_metadata() -> None:
         assert value not in markdown
     assert "[redacted]" in markdown
     assert "https://reports.test/evaluations/run_123" in markdown
+
+
+def test_markdown_preserves_ordinary_metadata_and_redacts_backend_placeholders() -> None:
+    decision = DecisionResponse.model_validate(
+        {
+            "run_id": "run-1",
+            "decision": "blocked",
+            "state": "complete",
+            "completed": 1,
+            "expected": 1,
+            "failed_rules": [
+                {
+                    "rule": "get_customer",
+                    "slice": "pii_leakage",
+                    "example_case_ids": ["case_042", "[REDACTED]"],
+                }
+            ],
+            "example_case_ids": ["case_042", "[REDACTED]"],
+        }
+    )
+
+    markdown = render_markdown(decision, "https://reports.test/evaluations/run-1")
+
+    assert "get_customer" in markdown
+    assert "pii_leakage" in markdown
+    assert "case_042" in markdown
+    assert "[REDACTED]" not in markdown
+    assert "[redacted]" in markdown
+    assert decision_exit_code(decision) == 1
 
 
 def test_report_url_rejects_a_known_credential_without_returning_it() -> None:
@@ -354,7 +395,7 @@ def test_github_publish_rejects_sensitive_markdown_without_a_request() -> None:
 
     with pytest.raises(PublishError):
         publish_pr_comment(
-            RAW_PAYLOAD,
+            "api_key=raw-string-key",
             env={
                 "GITHUB_TOKEN": "github-token",
                 "GITHUB_REPOSITORY": "owner/repo",

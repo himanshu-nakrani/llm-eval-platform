@@ -13,6 +13,7 @@ from llm_eval_ci.client import (
 )
 from llm_eval_ci.errors import APIError, IdempotencyConflict
 from llm_eval_ci.models import DecisionResponse, EvaluationRequest, SubmitResponse
+from llm_eval_ci.report import render_markdown
 
 
 def arm(revision: str) -> dict:
@@ -97,7 +98,6 @@ def test_payload_approval_is_omitted_by_default() -> None:
         "https://user@example.test/evaluate",
         "https://example.test/evaluate?api_key=raw-string-key",
         "https://example.test/evaluate#access_token=raw-string-token",
-        "https://example.test/raw-customer-output",
         "https://example.test/sk-live-rawSecret123",
         "https:///evaluate",
         "ftp://example.test/evaluate",
@@ -111,14 +111,34 @@ def test_evaluation_pins_reject_credential_bearing_or_non_http_adapters(url: str
     assert url not in str(caught.value)
 
 
-def test_http_adapter_preserves_a_safe_path() -> None:
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.test/evaluate/v2",
+        "https://api.example.com/api/v1",
+        "https://example.com/api",
+    ],
+)
+def test_http_adapter_preserves_a_safe_path(url: str) -> None:
     body = evaluation().model_dump(mode="json")
-    url = "https://example.test/evaluate/v2"
     body["baseline"]["adapter"] = {"type": "http", "url": url}
 
     parsed = EvaluationRequest.model_validate(body)
 
     assert parsed.baseline.adapter.url == url
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://api.example.com", "https://api.example.com"),
+        ("https://example.com/api", "https://example.com/api"),
+        ("https://api.example.com/api/v1", "https://api.example.com/api"),
+    ],
+)
+def test_evaluation_client_accepts_api_hostnames_and_paths(url: str, expected: str) -> None:
+    with EvaluationClient(url, "secret") as client:
+        assert client.api_url == expected
 
 
 def decision_json(
@@ -139,9 +159,9 @@ def decision_json(
     }
 
 
-@pytest.mark.parametrize("value", ["raw-customer-output", "sk-live-rawSecret123"])
-@pytest.mark.parametrize("field", ["run_id", "rule", "slice", "example_case_ids"])
-def test_decision_response_rejects_sensitive_metadata_without_echo(field: str, value: str) -> None:
+@pytest.mark.parametrize("value", ["sk-live-rawSecret123", "api_key=raw-string-key"])
+@pytest.mark.parametrize("field", ["rule", "slice", "example_case_ids"])
+def test_decision_metadata_is_redacted_without_changing_exit_code(field: str, value: str) -> None:
     body = decision_json("blocked")
     body["failed_rules"] = [
         {
@@ -150,13 +170,24 @@ def test_decision_response_rejects_sensitive_metadata_without_echo(field: str, v
             "example_case_ids": ["case_123"],
         }
     ]
-    if field == "run_id":
-        body["run_id"] = value
-    elif field in {"rule", "slice"}:
+    if field in {"rule", "slice"}:
         body["failed_rules"][0][field] = value
     else:
         body["example_case_ids"] = [value]
         body["failed_rules"][0]["example_case_ids"] = [value]
+
+    parsed = DecisionResponse.model_validate(body)
+    markdown = render_markdown(parsed, "https://reports.test/evaluations/run-1")
+
+    assert value not in markdown
+    assert "[redacted]" in markdown
+    assert decision_exit_code(parsed) == 1
+
+
+def test_decision_response_rejects_sensitive_run_id_without_echo() -> None:
+    value = "sk-live-rawSecret123"
+    body = decision_json("blocked")
+    body["run_id"] = value
 
     with pytest.raises(ValueError) as caught:
         DecisionResponse.model_validate(body)
@@ -183,8 +214,29 @@ def test_decision_response_allows_benign_extensible_metadata() -> None:
     assert parsed.example_case_ids == ["case_042", "case-1"]
 
 
+@pytest.mark.parametrize("category", ["customer_support", "pii_leakage"])
+def test_decision_response_allows_ordinary_tools_and_categories(category: str) -> None:
+    body = decision_json("blocked")
+    body["failed_rules"] = [
+        {
+            "rule": "get_customer",
+            "slice": category,
+            "example_case_ids": ["case_042"],
+        }
+    ]
+
+    parsed = DecisionResponse.model_validate(body)
+    markdown = render_markdown(parsed, "https://reports.test/evaluations/run-1")
+
+    assert parsed.failed_rules[0].rule == "get_customer"
+    assert parsed.failed_rules[0].slice == category
+    assert "get_customer" in markdown
+    assert category in markdown
+    assert decision_exit_code(parsed) == 1
+
+
 def test_submit_response_rejects_sensitive_run_id_without_echo() -> None:
-    value = "raw-customer-output"
+    value = "sk-live-rawSecret123"
     with pytest.raises(ValueError) as caught:
         SubmitResponse.model_validate(
             {"run_id": value, "state": "queued", "expected_cases": 1}
@@ -192,7 +244,7 @@ def test_submit_response_rejects_sensitive_run_id_without_echo() -> None:
     assert value not in str(caught.value)
 
 
-def test_invalid_decision_metadata_becomes_a_safe_api_error() -> None:
+def test_invalid_decision_metadata_is_redacted_without_changing_exit_code() -> None:
     value = "sk-live-rawSecret123"
     body = decision_json("blocked")
     body["failed_rules"] = [{"rule": value}]
@@ -201,11 +253,12 @@ def test_invalid_decision_metadata_becomes_a_safe_api_error() -> None:
         return httpx.Response(200, json=body)
 
     with EvaluationClient("https://eval.test", "secret", transport=httpx.MockTransport(handler)) as client:
-        with pytest.raises(APIError) as caught:
-            client.decision("run-1")
+        parsed = client.decision("run-1")
 
-    assert caught.value.code == "invalid_response"
-    assert value not in str(caught.value)
+    markdown = render_markdown(parsed, "https://reports.test/evaluations/run-1")
+    assert value not in markdown
+    assert "[redacted]" in markdown
+    assert decision_exit_code(parsed) == 1
 
 
 def submitted() -> httpx.Response:

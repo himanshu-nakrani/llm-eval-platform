@@ -7,43 +7,6 @@ from collections.abc import Iterable
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-_ACRONYM_BOUNDARY = re.compile(r"([A-Z]+)([A-Z][a-z])")
-_CAMEL_CASE_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
-_NON_KEY_CHARACTER = re.compile(r"[^A-Za-z0-9]+")
-
-_SENSITIVE_TEXT_PARTS = frozenset(
-    {
-        "api",
-        "apikey",
-        "auth",
-        "authentication",
-        "authorization",
-        "bearer",
-        "confidential",
-        "cookie",
-        "credential",
-        "credentials",
-        "customer",
-        "header",
-        "headers",
-        "jwt",
-        "key",
-        "pii",
-        "pk",
-        "password",
-        "passwords",
-        "passwd",
-        "private",
-        "raw",
-        "secret",
-        "secrets",
-        "session",
-        "sk",
-        "token",
-        "tokens",
-    }
-)
-
 _BEARER_OR_BASIC = re.compile(r"\b(?:bearer|basic)\s+[^\s,;]+", re.IGNORECASE)
 _AUTH_OR_COOKIE_LINE = re.compile(
     r"\b(?:authorization|proxy[-_ ]authorization|cookie|set[-_ ]cookie|auth)\b\s*:\s*[^\r\n]*",
@@ -58,7 +21,7 @@ _SENSITIVE_ASSIGNMENT = re.compile(
     re.IGNORECASE,
 )
 _RAW_API_KEY = re.compile(
-    r"\b(?:sk|pk)(?:[_-](?:live|test))?[_-][A-Za-z0-9][A-Za-z0-9_-]{2,}\b",
+    r"(?<![A-Za-z0-9])(?:sk|pk)(?:[_-](?:live|test))?[_-][A-Za-z0-9][A-Za-z0-9_-]{2,}(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b")
@@ -80,19 +43,11 @@ _CASE_ID = re.compile(r"^case[_-][A-Za-z0-9_-]{1,128}$")
 _CATEGORY = re.compile(r"^[a-z][a-z0-9_.-]{0,127}$")
 
 
-def _normalize(value: str) -> str:
-    normalized = _ACRONYM_BOUNDARY.sub(r"\1_\2", value)
-    normalized = _CAMEL_CASE_BOUNDARY.sub("_", normalized)
-    return _NON_KEY_CHARACTER.sub("_", normalized).strip("_").lower()
-
-
 def contains_sensitive_text(value: Any) -> bool:
-    """Detect credential/email patterns and sensitive normalized tokens."""
+    """Detect credential/email patterns, not arbitrary sensitive prose."""
 
     if not isinstance(value, str) or not value:
         return False
-    if set(_normalize(value).split("_")) & _SENSITIVE_TEXT_PARTS:
-        return True
     return any(pattern.search(value) for pattern in _SENSITIVE_PATTERNS)
 
 
@@ -140,7 +95,6 @@ def sanitize_http_url(
     value: str,
     *,
     secrets: Iterable[str | None] = (),
-    check_sensitive_text: bool = True,
 ) -> str:
     """Validate an HTTP(S) URL and serialize only its origin and path."""
 
@@ -168,7 +122,7 @@ def sanitize_http_url(
         raise ValueError(
             "URL must use HTTP(S) with a hostname and no userinfo, query, or fragment"
         )
-    if (check_sensitive_text and contains_sensitive_text(value)) or any(
+    if contains_sensitive_text(value) or any(
         secret and secret in value for secret in secrets
     ):
         raise ValueError("URL must not contain sensitive text")

@@ -51,8 +51,7 @@ def publish_pr_comment(
         raise PublishError()
 
     api_url = normalize_api_url(
-        environment.get("GITHUB_API_URL", "https://api.github.com"),
-        check_sensitive_text=False,
+        environment.get("GITHUB_API_URL", "https://api.github.com")
     )
     # normalize_api_url accepts a /v1 suffix for the eval API; GitHub has no such suffix.
     url = (

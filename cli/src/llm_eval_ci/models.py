@@ -10,13 +10,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, field_validator
 
-from .security import (
-    sanitize_http_url,
-    validate_case_id,
-    validate_category,
-    validate_rule,
-    validate_run_id,
-)
+from .security import sanitize_http_url, validate_category, validate_run_id
 
 
 class ContractModel(BaseModel):
@@ -113,21 +107,6 @@ class FailedRule(ResponseModel):
     slice: str | None = None
     example_case_ids: list[str] = Field(default_factory=list)
 
-    @field_validator("rule")
-    @classmethod
-    def safe_rule(cls, value: str) -> str:
-        return validate_rule(value)
-
-    @field_validator("slice")
-    @classmethod
-    def safe_slice(cls, value: str | None) -> str | None:
-        return None if value is None else validate_category(value)
-
-    @field_validator("example_case_ids")
-    @classmethod
-    def safe_example_case_ids(cls, value: list[str]) -> list[str]:
-        return [validate_case_id(case_id) for case_id in value]
-
 
 class ArmValues(ResponseModel):
     baseline: FiniteFloat | None = None
@@ -152,8 +131,3 @@ class DecisionResponse(ResponseModel):
     @classmethod
     def safe_run_id(cls, value: str) -> str:
         return validate_run_id(value)
-
-    @field_validator("example_case_ids")
-    @classmethod
-    def safe_example_case_ids(cls, value: list[str]) -> list[str]:
-        return [validate_case_id(case_id) for case_id in value]

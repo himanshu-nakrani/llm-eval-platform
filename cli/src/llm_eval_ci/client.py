@@ -50,13 +50,11 @@ def _validate_header_value(value: str, name: str, *, max_length: int | None = No
         raise UsageError(f"{name} must be visible ASCII with no whitespace{suffix}")
 
 
-def normalize_api_url(api_url: str, *, check_sensitive_text: bool = True) -> str:
+def normalize_api_url(api_url: str) -> str:
     """Return a safe server root, accepting URLs with or without a trailing /v1."""
 
     try:
-        normalized = sanitize_http_url(
-            api_url.strip(), check_sensitive_text=check_sensitive_text
-        )
+        normalized = sanitize_http_url(api_url.strip())
     except (AttributeError, TypeError, ValueError):
         raise UsageError(
             "API URL must be an HTTP(S) server URL with a hostname and no credentials, query, fragment, or sensitive text"
