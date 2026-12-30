@@ -78,6 +78,6 @@ export LLM_EVAL_API_KEY='local-demo-key'
 
 ## Current boundary
 
-Single-operator, PostgreSQL-backed deployment. Model nuance grading requires `LLM_GATEWAY_URL`/`LLM_GATEWAY_API_KEY`, governed output approval, and a pinned calibration with held-out agreement of at least 85%; missing evidence routes to `needs_review`. MCP, retention purge/tombstones, and pgvector near-duplicate warnings are not implemented in this slice.
+Single-operator, PostgreSQL-backed deployment. Model nuance grading requires `LLM_GATEWAY_URL`/`LLM_GATEWAY_API_KEY`, governed output approval, and a pinned calibration with held-out agreement of at least 85%; missing evidence routes to `needs_review`. Instrumentation SDKs and the 20-rps overhead benchmark, MCP, retention purge/tombstones, and pgvector near-duplicate warnings are not implemented in this slice.
 
 Private portfolio project. Portfolio order: llm-eval-platform → ai-sre-agent → multi-agent-execution (with Aegis) → llm-gateway.
