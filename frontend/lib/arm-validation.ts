@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { validateHttpAdapterUrl } from "@/lib/privacy";
+
 const requiredString = z.string().trim().min(1);
 const fixtureReferenceSchema = z.custom<`sha256:${string}`>(
   (value) =>
@@ -10,6 +12,13 @@ const fixtureReferenceSchema = z.custom<`sha256:${string}`>(
   },
 );
 const toolFixturesSchema = z.record(fixtureReferenceSchema);
+
+const httpAdapterUrlSchema = requiredString.superRefine((value, context) => {
+  const result = validateHttpAdapterUrl(value);
+  if (!result.success) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: result.message });
+  }
+});
 
 const payloadApprovalSchema = z
   .object({
@@ -25,20 +34,7 @@ const adapterSchema = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("http"),
-      url: requiredString
-        .url()
-        .refine((value) => /^https?:\/\//i.test(value), {
-          message: "HTTP adapter URLs must use http or https",
-        })
-        .refine(
-          (value) => {
-            const url = new URL(value);
-            return !url.username && !url.password;
-          },
-          {
-            message: "HTTP adapter URLs must not include username or password credentials",
-          },
-        ),
+      url: httpAdapterUrlSchema,
     })
     .strict(),
 ]);

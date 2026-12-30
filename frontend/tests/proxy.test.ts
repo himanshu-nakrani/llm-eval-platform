@@ -18,6 +18,25 @@ describe("workbench authentication proxy", () => {
     expect(response.headers.get("location")).toBe("http://localhost/login");
   });
 
+  it("strips inherited userinfo, query, and fragment from login redirects", () => {
+    const absoluteUrl = new URL(
+      "https://user:pass@example.com/evaluations?api_key=secret#private-fragment",
+    );
+    const request = {
+      url: absoluteUrl.href,
+      nextUrl: absoluteUrl,
+      cookies: { has: () => false },
+    } as unknown as NextRequest;
+
+    const location = proxy(request).headers.get("location");
+    expect(location).toBe("https://example.com/login");
+    expect(location).not.toContain("user:pass");
+    expect(location).not.toContain("api_key");
+    expect(location).not.toContain("secret");
+    expect(location).not.toContain("?");
+    expect(location).not.toContain("#");
+  });
+
   it("allows protected pages with a cookie for server-side validation", () => {
     const request = new NextRequest("http://localhost/evaluations", {
       headers: { cookie: `${SESSION_COOKIE}=encrypted-session` },

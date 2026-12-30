@@ -20,7 +20,9 @@ export function LoginForm() {
           id="api-key"
           name="api_key"
           type="password"
-          autoComplete="current-password"
+          autoComplete="off"
+          data-1p-ignore
+          data-lpignore="true"
           spellCheck={false}
           aria-describedby="api-key-help"
           required

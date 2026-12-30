@@ -1,3 +1,4 @@
+import { validateHttpAdapterUrl } from "@/lib/privacy";
 import type { JsonObject } from "@/lib/types";
 
 const FIXTURE_REF = /^sha256:[0-9a-f]{64}$/;
@@ -11,19 +12,10 @@ export function isFixtureRef(value: unknown): value is string {
 }
 
 export function safeAdapterOrigin(value: string): string | null {
-  try {
-    const url = new URL(value);
-    if (
-      !["http:", "https:"].includes(url.protocol) ||
-      url.username ||
-      url.password
-    ) {
-      return null;
-    }
-    return url.origin;
-  } catch {
-    return null;
-  }
+  const result = validateHttpAdapterUrl(value);
+  return result.success
+    ? `${result.url.origin}${result.url.pathname}`
+    : null;
 }
 
 export function safeProviderError(value: unknown): string {

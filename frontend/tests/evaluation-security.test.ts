@@ -107,6 +107,7 @@ describe("evaluation adapter security validation", () => {
     "https://user:raw-credential-value@example.com/hook",
     "https://user@example.com/hook",
     "https://:raw-credential-value@example.com/hook",
+    "https://@example.com/hook",
   ])("rejects HTTP adapter credentials before calling the API: %s", async (url) => {
     const form = validForm();
     form.set("baseline.adapter", JSON.stringify({ type: "http", url }));
@@ -114,6 +115,24 @@ describe("evaluation adapter security validation", () => {
     expect(state.status).toBe("error");
     expect(state.message).toContain("username or password credentials");
     expect(state.message).not.toContain("raw-credential-value");
+    expect(mocks.createEvaluation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a query string", "https://example.com/hook?view=full", "must not include a query string"],
+    ["a bare query delimiter", "https://example.com/hook?", "must not include a query string"],
+    ["a fragment", "https://example.com/hook#details", "must not include a fragment"],
+    ["a bare fragment delimiter", "https://example.com/hook#", "must not include a fragment"],
+    ["sensitive path text", "https://example.com/raw-customer-output", "must not contain sensitive text"],
+    ["an email address", "https://example.com/person@example.com", "must not contain sensitive text"],
+    ["a missing hostname", "https:///hook", "must include a hostname"],
+  ])("rejects an HTTP adapter URL with %s without echoing it", async (_label, url, message) => {
+    const form = validForm();
+    form.set("baseline.adapter", JSON.stringify({ type: "http", url }));
+    const state = await submit(form);
+    expect(state.status).toBe("error");
+    expect(state.message).toContain(message);
+    expect(state.message).not.toContain(url);
     expect(mocks.createEvaluation).not.toHaveBeenCalled();
   });
 
@@ -129,12 +148,12 @@ describe("evaluation adapter security validation", () => {
     expect(mocks.createEvaluation).not.toHaveBeenCalled();
   });
 
-  it("accepts an HTTP adapter without credentials", async () => {
+  it.each([
+    "https://example.com/hook",
+    "http://localhost:8080/case_042/ask",
+  ])("accepts a safe HTTP adapter URL: %s", async (url) => {
     const form = validForm();
-    form.set(
-      "baseline.adapter",
-      JSON.stringify({ type: "http", url: "https://example.com/hook" }),
-    );
+    form.set("baseline.adapter", JSON.stringify({ type: "http", url }));
     const state = await submit(form);
     expect(state.status).toBe("success");
     expect(mocks.createEvaluation).toHaveBeenCalledTimes(1);

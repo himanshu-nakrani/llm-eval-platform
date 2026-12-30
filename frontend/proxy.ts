@@ -18,7 +18,12 @@ export function proxy(request: NextRequest) {
 
   const hasSessionCookie = request.cookies.has(SESSION_COOKIE);
   if (!hasSessionCookie) {
-    return NextResponse.redirect(new URL("/login", request.url));
+    const loginUrl = new URL("/login", request.url);
+    loginUrl.username = "";
+    loginUrl.password = "";
+    loginUrl.search = "";
+    loginUrl.hash = "";
+    return NextResponse.redirect(loginUrl);
   }
   return NextResponse.next();
 }

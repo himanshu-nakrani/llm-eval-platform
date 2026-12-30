@@ -45,8 +45,13 @@ describe("governed report projections", () => {
   it("fails closed for unsafe codes, URLs, refs, and score strings", () => {
     expect(safeProviderError("provider_timeout")).toBe("provider_timeout");
     expect(safeProviderError("raw provider response")).toBe("provider_error_details_withheld");
-    expect(safeAdapterOrigin("https://example.test/path?api_key=secret")).toBe("https://example.test");
+    expect(safeAdapterOrigin("https://example.test/path")).toBe("https://example.test/path");
+    expect(safeAdapterOrigin("https://example.test/path?view=full")).toBeNull();
+    expect(safeAdapterOrigin("https://example.test/path?api_key=secret")).toBeNull();
+    expect(safeAdapterOrigin("https://example.test/path#fragment")).toBeNull();
+    expect(safeAdapterOrigin("https://example.test/raw-customer-output")).toBeNull();
     expect(safeAdapterOrigin("https://user:pass@example.test/path")).toBeNull();
+    expect(safeAdapterOrigin("https:///path")).toBeNull();
     expect(safeAdapterOrigin("file:///etc/passwd")).toBeNull();
     expect(isFixtureRef(`sha256:${"a".repeat(64)}`)).toBe(true);
     expect(isFixtureRef("sha256:abc123")).toBe(false);
