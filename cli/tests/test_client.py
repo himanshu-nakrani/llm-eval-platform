@@ -12,7 +12,7 @@ from llm_eval_ci.client import (
     stable_idempotency_key,
 )
 from llm_eval_ci.errors import APIError, IdempotencyConflict
-from llm_eval_ci.models import DecisionResponse, EvaluationRequest
+from llm_eval_ci.models import DecisionResponse, EvaluationRequest, SubmitResponse
 
 
 def arm(revision: str) -> dict:
@@ -95,14 +95,30 @@ def test_payload_approval_is_omitted_by_default() -> None:
     [
         "https://user:pass@example.test/evaluate",
         "https://user@example.test/evaluate",
+        "https://example.test/evaluate?api_key=raw-string-key",
+        "https://example.test/evaluate#access_token=raw-string-token",
+        "https://example.test/raw-customer-output",
+        "https://example.test/sk-live-rawSecret123",
+        "https:///evaluate",
         "ftp://example.test/evaluate",
     ],
 )
 def test_evaluation_pins_reject_credential_bearing_or_non_http_adapters(url: str) -> None:
     body = evaluation().model_dump(mode="json")
     body["baseline"]["adapter"] = {"type": "http", "url": url}
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) as caught:
         EvaluationRequest.model_validate(body)
+    assert url not in str(caught.value)
+
+
+def test_http_adapter_preserves_a_safe_path() -> None:
+    body = evaluation().model_dump(mode="json")
+    url = "https://example.test/evaluate/v2"
+    body["baseline"]["adapter"] = {"type": "http", "url": url}
+
+    parsed = EvaluationRequest.model_validate(body)
+
+    assert parsed.baseline.adapter.url == url
 
 
 def decision_json(
@@ -121,6 +137,75 @@ def decision_json(
         "failed_rules": [],
         "example_case_ids": [],
     }
+
+
+@pytest.mark.parametrize("value", ["raw-customer-output", "sk-live-rawSecret123"])
+@pytest.mark.parametrize("field", ["run_id", "rule", "slice", "example_case_ids"])
+def test_decision_response_rejects_sensitive_metadata_without_echo(field: str, value: str) -> None:
+    body = decision_json("blocked")
+    body["failed_rules"] = [
+        {
+            "rule": "output_schema",
+            "slice": "access",
+            "example_case_ids": ["case_123"],
+        }
+    ]
+    if field == "run_id":
+        body["run_id"] = value
+    elif field in {"rule", "slice"}:
+        body["failed_rules"][0][field] = value
+    else:
+        body["example_case_ids"] = [value]
+        body["failed_rules"][0]["example_case_ids"] = [value]
+
+    with pytest.raises(ValueError) as caught:
+        DecisionResponse.model_validate(body)
+
+    assert value not in str(caught.value)
+
+
+def test_decision_response_allows_benign_extensible_metadata() -> None:
+    body = decision_json("blocked")
+    body["run_id"] = "0123456789abcdef"
+    body["failed_rules"] = [
+        {
+            "rule": "newRule:v2",
+            "slice": "holdout.set",
+            "example_case_ids": ["case_042", "case-1"],
+        }
+    ]
+    body["example_case_ids"] = ["case_042", "case-1"]
+
+    parsed = DecisionResponse.model_validate(body)
+
+    assert parsed.failed_rules[0].rule == "newRule:v2"
+    assert parsed.failed_rules[0].slice == "holdout.set"
+    assert parsed.example_case_ids == ["case_042", "case-1"]
+
+
+def test_submit_response_rejects_sensitive_run_id_without_echo() -> None:
+    value = "raw-customer-output"
+    with pytest.raises(ValueError) as caught:
+        SubmitResponse.model_validate(
+            {"run_id": value, "state": "queued", "expected_cases": 1}
+        )
+    assert value not in str(caught.value)
+
+
+def test_invalid_decision_metadata_becomes_a_safe_api_error() -> None:
+    value = "sk-live-rawSecret123"
+    body = decision_json("blocked")
+    body["failed_rules"] = [{"rule": value}]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=body)
+
+    with EvaluationClient("https://eval.test", "secret", transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(APIError) as caught:
+            client.decision("run-1")
+
+    assert caught.value.code == "invalid_response"
+    assert value not in str(caught.value)
 
 
 def submitted() -> httpx.Response:

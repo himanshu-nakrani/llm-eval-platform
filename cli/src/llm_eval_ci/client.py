@@ -25,6 +25,7 @@ from .errors import (
     UsageError,
 )
 from .models import DecisionResponse, EvaluationRequest, SubmitResponse
+from .security import sanitize_http_url, validate_run_id
 
 _TRANSIENT_STATUSES = {408, 425, 429, 500, 502, 503, 504}
 _TERMINAL_RUN_STATES = {"complete", "failed"}
@@ -49,28 +50,29 @@ def _validate_header_value(value: str, name: str, *, max_length: int | None = No
         raise UsageError(f"{name} must be visible ASCII with no whitespace{suffix}")
 
 
-def normalize_api_url(api_url: str) -> str:
-    """Return a server root, accepting URLs with or without a trailing /v1."""
+def normalize_api_url(api_url: str, *, check_sensitive_text: bool = True) -> str:
+    """Return a safe server root, accepting URLs with or without a trailing /v1."""
 
     try:
-        parsed = urlsplit(api_url.strip())
-        # Accessing port validates malformed values such as ':not-a-port'.
-        _ = parsed.port
-    except ValueError:
-        raise UsageError("API URL is invalid") from None
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.netloc
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise UsageError("API URL must be an HTTP(S) server URL without credentials, query, or fragment")
+        normalized = sanitize_http_url(
+            api_url.strip(), check_sensitive_text=check_sensitive_text
+        )
+    except (AttributeError, TypeError, ValueError):
+        raise UsageError(
+            "API URL must be an HTTP(S) server URL with a hostname and no credentials, query, fragment, or sensitive text"
+        ) from None
+    parsed = urlsplit(normalized)
     path = parsed.path.rstrip("/")
     if path.endswith("/v1"):
         path = path[: -len("/v1")]
     return urlunsplit((parsed.scheme, parsed.netloc, path, "", "")).rstrip("/")
+
+
+def _safe_run_id(run_id: str) -> str:
+    try:
+        return validate_run_id(run_id)
+    except ValueError as error:
+        raise UsageError(str(error)) from None
 
 
 def stable_idempotency_key(evaluation: EvaluationRequest | Mapping[str, Any]) -> str:
@@ -186,7 +188,8 @@ class EvaluationClient:
         return f"{self.api_url}/v1{path}"
 
     def report_url(self, run_id: str) -> str:
-        return self._endpoint(f"/evaluations/{quote(run_id, safe='')}")
+        safe_run_id = _safe_run_id(run_id)
+        return self._endpoint(f"/evaluations/{quote(safe_run_id, safe='')}")
 
     @staticmethod
     def _correlation_id(response: httpx.Response) -> str | None:
@@ -320,6 +323,7 @@ class EvaluationClient:
     def decision(self, run_id: str, *, timeout: float | None = None) -> DecisionResponse:
         if not run_id:
             raise UsageError("Run ID must be non-empty")
+        run_id = _safe_run_id(run_id)
         operation = "Decision request"
         request_timeout = self.request_timeout if timeout is None else _finite_positive(timeout, "request timeout")
         try:

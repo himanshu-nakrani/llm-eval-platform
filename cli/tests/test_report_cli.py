@@ -6,13 +6,53 @@ import httpx
 import pytest
 
 from llm_eval_ci import cli
-from llm_eval_ci.errors import UsageError
+from llm_eval_ci.errors import PublishError, UsageError
 from llm_eval_ci.github import publish_pr_comment
 from llm_eval_ci.models import DecisionResponse
-from llm_eval_ci.report import render_markdown
+from llm_eval_ci.report import render_markdown, resolve_report_url
 
 
 RAW_PAYLOAD = "RAW CUSTOMER INPUT: policy secret and private output"
+UNSAFE_VALUES = (
+    "raw-customer-output",
+    "sk-live-rawSecret123",
+    "case_raw-customer-output",
+    "case_sk-live-rawSecret123",
+)
+
+
+def unsafe_decision() -> DecisionResponse:
+    decision = DecisionResponse.model_validate(
+        {
+            "run_id": "run-1",
+            "decision": "allowed",
+            "state": "complete",
+            "completed": 1,
+            "expected": 1,
+            "failed_rules": [
+                {
+                    "rule": "output_schema",
+                    "slice": "access",
+                    "example_case_ids": ["case_123"],
+                }
+            ],
+            "example_case_ids": ["case_123"],
+        }
+    )
+    rule = decision.failed_rules[0].model_copy(
+        update={
+            "rule": "sk-live-rawSecret123",
+            "slice": "raw-customer-output",
+            "example_case_ids": ["case_sk-live-rawSecret123"],
+        }
+    )
+    return decision.model_copy(
+        update={
+            "run_id": "raw-customer-output",
+            "failed_rules": [rule],
+            "example_case_ids": ["case_raw-customer-output"],
+        }
+    )
 
 
 def test_markdown_contains_metrics_but_never_raw_payloads_or_credentials() -> None:
@@ -68,19 +108,78 @@ def test_markdown_contains_metrics_but_never_raw_payloads_or_credentials() -> No
     assert "https://reports.test/evaluations/run_123" in markdown
 
 
-def test_markdown_redacts_api_key_from_metadata() -> None:
+def test_markdown_redacts_unsafe_constructed_metadata() -> None:
     decision = DecisionResponse.model_validate(
         {
-            "run_id": "run_super-secret",
+            "run_id": "run-1",
             "decision": "allowed",
             "state": "complete",
             "completed": 1,
             "expected": 1,
         }
-    )
+    ).model_copy(update={"run_id": "run_super-secret"})
+
     markdown = render_markdown(decision, "https://reports.test/run", secrets=["super-secret"])
+
     assert "super-secret" not in markdown
-    assert "***" in markdown
+    assert "[redacted]" in markdown
+
+
+@pytest.mark.parametrize("source", ["api", "template"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://reports.test/evaluations/run_123?api_key=raw-string-key",
+        "https://reports.test/evaluations/run_123#access_token=raw-string-token",
+        "https://user:pass@reports.test/evaluations/run_123",
+        "https://reports.test/raw-customer-output",
+        "https://reports.test/sk-live-rawSecret123",
+    ],
+)
+def test_report_urls_fail_closed_without_echo(source: str, url: str) -> None:
+    template = url if source == "template" else None
+    api_url = "https://eval.test/v1/evaluations/run_123" if source == "template" else url
+
+    with pytest.raises(UsageError) as caught:
+        resolve_report_url(api_url, "run_123", template, ())
+
+    assert url not in str(caught.value)
+    assert "raw-string-key" not in str(caught.value)
+    assert "raw-string-token" not in str(caught.value)
+
+
+def test_report_url_templates_preserve_safe_paths_and_run_substitution() -> None:
+    assert resolve_report_url(
+        "https://eval.test/v1/evaluations/run_123",
+        "run_123",
+        "https://reports.test/evaluations/{run_id}/summary",
+        (),
+    ) == "https://reports.test/evaluations/run_123/summary"
+    assert resolve_report_url(
+        "https://eval.test/v1/evaluations/run_123",
+        "run_123",
+        "https://reports.test/evaluations/",
+        (),
+    ) == "https://reports.test/evaluations/run_123"
+
+
+def test_markdown_never_renders_malicious_decision_metadata() -> None:
+    markdown = render_markdown(
+        unsafe_decision(), "https://reports.test/evaluations/run_123"
+    )
+
+    for value in UNSAFE_VALUES:
+        assert value not in markdown
+    assert "[redacted]" in markdown
+    assert "https://reports.test/evaluations/run_123" in markdown
+
+
+def test_report_url_rejects_a_known_credential_without_returning_it() -> None:
+    url = "https://reports.test/evaluations/abc123"
+    with pytest.raises(UsageError) as caught:
+        resolve_report_url(url, "run_123", None, ("abc123",))
+    assert url not in str(caught.value)
+    assert "abc123" not in str(caught.value)
 
 
 def test_invalid_evaluation_error_does_not_echo_raw_content(tmp_path) -> None:
@@ -188,3 +287,80 @@ def test_github_publish_uses_only_github_credentials() -> None:
 
     assert published is True
     assert authorization == ["Bearer github-token"]
+
+
+def test_cli_stdout_never_contains_malicious_decision_metadata(monkeypatch, capsys) -> None:
+    FakeClient.response = unsafe_decision().model_copy(update={"run_id": "run-1"})
+    monkeypatch.setattr(cli, "EvaluationClient", FakeClient)
+    monkeypatch.setenv("LLM_EVAL_API_URL", "https://eval.test")
+    monkeypatch.setenv("LLM_EVAL_API_KEY", "super-secret")
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+
+    exit_code = cli.main(["decision", "run-1", "--no-publish"])
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    for value in UNSAFE_VALUES:
+        assert value not in captured.out + captured.err
+    assert "[redacted]" in captured.out
+
+
+def test_cli_github_request_body_never_contains_malicious_metadata(monkeypatch, capsys) -> None:
+    FakeClient.response = unsafe_decision().model_copy(update={"run_id": "run-1"})
+    bodies: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content)["body"])
+        return httpx.Response(201, json={"id": 1})
+
+    def publish(markdown: str, *, timeout: float) -> bool:
+        return publish_pr_comment(
+            markdown,
+            env={
+                "GITHUB_TOKEN": "github-token",
+                "GITHUB_REPOSITORY": "owner/repo",
+                "PR_NUMBER": "7",
+            },
+            transport=httpx.MockTransport(handler),
+            timeout=timeout,
+        )
+
+    monkeypatch.setattr(cli, "EvaluationClient", FakeClient)
+    monkeypatch.setattr(cli, "publish_pr_comment", publish)
+    monkeypatch.setenv("LLM_EVAL_API_URL", "https://eval.test")
+    monkeypatch.setenv("LLM_EVAL_API_KEY", "super-secret")
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+
+    exit_code = cli.main(["decision", "run-1"])
+    captured = capsys.readouterr()
+
+    assert exit_code == 0, captured.err
+    assert len(bodies) == 1
+    for value in UNSAFE_VALUES:
+        assert value not in bodies[0]
+    assert "[redacted]" in bodies[0]
+    assert captured.out == ""
+
+
+def test_github_publish_rejects_sensitive_markdown_without_a_request() -> None:
+    requested = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal requested
+        requested = True
+        return httpx.Response(201, json={"id": 1})
+
+    with pytest.raises(PublishError):
+        publish_pr_comment(
+            RAW_PAYLOAD,
+            env={
+                "GITHUB_TOKEN": "github-token",
+                "GITHUB_REPOSITORY": "owner/repo",
+                "PR_NUMBER": "7",
+            },
+            transport=httpx.MockTransport(handler),
+        )
+
+    assert requested is False

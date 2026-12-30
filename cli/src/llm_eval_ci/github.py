@@ -10,6 +10,7 @@ import httpx
 
 from .errors import PublishError
 from .client import normalize_api_url
+from .security import contains_sensitive_text
 
 
 def _pr_number(env: Mapping[str, str]) -> str | None:
@@ -43,11 +44,16 @@ def publish_pr_comment(
         raise PublishError()
     if not pr_number.isdigit() or int(pr_number) < 1:
         raise PublishError()
+    if contains_sensitive_text(markdown):
+        raise PublishError()
     parts = repository.split("/")
     if len(parts) != 2 or not all(parts):
         raise PublishError()
 
-    api_url = normalize_api_url(environment.get("GITHUB_API_URL", "https://api.github.com"))
+    api_url = normalize_api_url(
+        environment.get("GITHUB_API_URL", "https://api.github.com"),
+        check_sensitive_text=False,
+    )
     # normalize_api_url accepts a /v1 suffix for the eval API; GitHub has no such suffix.
     url = (
         f"{api_url}/repos/{quote(parts[0], safe='')}/{quote(parts[1], safe='')}"

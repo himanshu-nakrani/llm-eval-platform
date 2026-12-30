@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import html
 import math
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 from .errors import UsageError
 from .models import ArmValues, DecisionResponse
+from .security import (
+    sanitize_http_url,
+    validate_case_id,
+    validate_category,
+    validate_rule,
+    validate_run_id,
+)
 
 _MAX_FAILED_RULES = 20
 _MAX_EXAMPLES = 20
@@ -49,6 +56,22 @@ def _code(value: Any, secrets: tuple[str, ...]) -> str:
     return f"`{_clean(value, secrets)}`"
 
 
+def _metadata(
+    value: Any,
+    secrets: tuple[str, ...],
+    validator: Callable[[Any], str],
+    *,
+    code: bool = False,
+) -> str:
+    try:
+        safe_value = validator(value)
+    except (TypeError, ValueError):
+        rendered = "[redacted]"
+    else:
+        rendered = _clean(safe_value, secrets)
+    return f"`{rendered}`" if code else rendered
+
+
 def _scalar(value: Any) -> str:
     if value is None:
         return "—"
@@ -66,7 +89,10 @@ def _scalar(value: Any) -> str:
 def _examples(values: list[str], secrets: tuple[str, ...]) -> str:
     if not values:
         return "—"
-    shown = ", ".join(_code(value, secrets) for value in values[:_MAX_EXAMPLES])
+    shown = ", ".join(
+        _metadata(value, secrets, validate_case_id, code=True)
+        for value in values[:_MAX_EXAMPLES]
+    )
     omitted = len(values) - _MAX_EXAMPLES
     if omitted > 0:
         shown += f", … (+{omitted} more)"
@@ -74,26 +100,26 @@ def _examples(values: list[str], secrets: tuple[str, ...]) -> str:
 
 
 def _validate_report_url(url: str, secrets: tuple[str, ...]) -> str:
-    url = redact_secrets(url, secrets)
-    if any(ord(character) < 32 or ord(character) == 127 for character in url):
-        raise UsageError("Report URL must not contain control characters")
     try:
-        parsed = urlsplit(url)
+        return sanitize_http_url(url, secrets=secrets)
     except ValueError:
-        raise UsageError("Report URL is invalid") from None
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.netloc
-        or parsed.username is not None
-        or parsed.password is not None
-    ):
-        raise UsageError("Report URL must be an absolute HTTP(S) URL without credentials")
-    return url
+        raise UsageError(
+            "Report URL must be an absolute HTTP(S) URL with a hostname and no userinfo, query, fragment, or sensitive text"
+        ) from None
 
 
-def resolve_report_url(api_report_url: str, run_id: str, template: str | None, secrets: tuple[str, ...]) -> str:
+def resolve_report_url(
+    api_report_url: str,
+    run_id: str,
+    template: str | None,
+    secrets: tuple[str, ...],
+) -> str:
+    try:
+        safe_run_id = validate_run_id(run_id)
+    except ValueError as error:
+        raise UsageError(str(error)) from None
+    encoded_id = quote(safe_run_id, safe="")
     if template:
-        encoded_id = quote(run_id, safe="")
         if "{run_id}" in template:
             url = template.replace("{run_id}", encoded_id)
         else:
@@ -134,7 +160,7 @@ def render_markdown(
     lines = [
         f"## LLM evaluation gate: **{heading}**",
         "",
-        f"- **Run:** {_code(decision.run_id, secret_tuple)}",
+        f"- **Run:** {_metadata(decision.run_id, secret_tuple, validate_run_id, code=True)}",
         f"- **Completed / expected:** {_clean(decision.completed, secret_tuple)} / {_clean(decision.expected, secret_tuple)}",
         f"- **Report:** {_report_link(safe_url, secret_tuple)}",
         "",
@@ -154,11 +180,13 @@ def render_markdown(
                 "| "
                 + " | ".join(
                     [
-                        _clean(rule.rule, secret_tuple),
+                        _metadata(rule.rule, secret_tuple, validate_rule),
                         _scalar(rule.threshold),
                         _scalar(rule.observed),
                         _scalar(rule.denominator),
-                        _clean(rule.slice, secret_tuple) if rule.slice is not None else "—",
+                        _metadata(rule.slice, secret_tuple, validate_category)
+                        if rule.slice is not None
+                        else "—",
                         _examples(rule.example_case_ids, secret_tuple),
                     ]
                 )
@@ -205,7 +233,7 @@ def render_timeout_markdown(
         [
             "## LLM evaluation gate: **timeout**",
             "",
-            f"- **Run:** {_code(run_id, secret_tuple)}",
+            f"- **Run:** {_metadata(run_id, secret_tuple, validate_run_id, code=True)}",
             "- **Decision:** unavailable; polling timed out before a decision response",
             f"- **Completed / expected:** no decision response / {_clean(expected_cases, secret_tuple)}",
             f"- **Report:** {_report_link(safe_url, secret_tuple)}",
