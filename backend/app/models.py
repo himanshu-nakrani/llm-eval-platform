@@ -348,6 +348,12 @@ class Decision(TenantMixin, CreatedAtMixin, Base):
     )
     completed: Mapped[int] = mapped_column(Integer, nullable=False)
     expected: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_by: Mapped[str] = mapped_column(
+        String(128),
+        nullable=False,
+        default="system:eval-runner",
+        server_default="system:eval-runner",
+    )
 
 
 class Fixture(TenantMixin, CreatedAtMixin, Base):
