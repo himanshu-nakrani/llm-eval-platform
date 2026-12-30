@@ -10,7 +10,7 @@ import {
 
 describe("governed report projections", () => {
   it("keeps metadata while excluding raw content and credentials", () => {
-    const secret = "raw-customer-content-and-password";
+    const secret = "sk-live-rawSecret123";
     const clean = allowlistScoreEvidence({
       rule: "forbidden_citation",
       passed: false,
@@ -42,14 +42,32 @@ describe("governed report projections", () => {
     expect(clean).not.toHaveProperty("arguments");
   });
 
+  it("keeps ordinary tool, customer, and category metadata", () => {
+    expect(
+      allowlistScoreEvidence({
+        rule: "customer_support",
+        reason: "pii_leakage",
+        failed_rules: ["get_customer", "rotate_api_key"],
+      }),
+    ).toEqual({
+      rule: "customer_support",
+      reason: "pii_leakage",
+      failed_rules: ["get_customer", "rotate_api_key"],
+    });
+  });
+
   it("fails closed for unsafe codes, URLs, refs, and score strings", () => {
     expect(safeProviderError("provider_timeout")).toBe("provider_timeout");
     expect(safeProviderError("raw provider response")).toBe("provider_error_details_withheld");
     expect(safeAdapterOrigin("https://example.test/path")).toBe("https://example.test/path");
+    expect(safeAdapterOrigin("https://api.example.com/api/v1")).toBe("https://api.example.com/api/v1");
+    expect(safeAdapterOrigin("https://example.com/api")).toBe("https://example.com/api");
     expect(safeAdapterOrigin("https://example.test/path?view=full")).toBeNull();
     expect(safeAdapterOrigin("https://example.test/path?api_key=secret")).toBeNull();
     expect(safeAdapterOrigin("https://example.test/path#fragment")).toBeNull();
-    expect(safeAdapterOrigin("https://example.test/raw-customer-output")).toBeNull();
+    expect(safeAdapterOrigin("https://example.test/sk-live-rawSecret123")).toBeNull();
+    expect(safeAdapterOrigin("https://example.test/case_sk-live-rawSecret123")).toBeNull();
+    expect(safeAdapterOrigin("https://example.test/api_key=raw-string-key")).toBeNull();
     expect(safeAdapterOrigin("https://user:pass@example.test/path")).toBeNull();
     expect(safeAdapterOrigin("https:///path")).toBeNull();
     expect(safeAdapterOrigin("file:///etc/passwd")).toBeNull();

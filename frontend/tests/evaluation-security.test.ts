@@ -22,6 +22,7 @@ vi.mock("@/lib/api", () => ({
 
 import { createEvaluationAction } from "@/lib/actions";
 import { armSchema } from "@/lib/arm-validation";
+import { containsSensitiveText } from "@/lib/privacy";
 import type { EvaluationRequest } from "@/lib/types";
 
 function validForm(): FormData {
@@ -72,6 +73,37 @@ const validArm = {
   adapter: { type: "fixture", ref: `sha256:${"a".repeat(64)}` },
 };
 
+describe("sensitive text detection", () => {
+  it.each([
+    "api",
+    "auth",
+    "customer",
+    "raw",
+    "pii",
+    "confidential",
+    "get_customer",
+    "rotate_api_key",
+    "customer_support",
+    "pii_leakage",
+    "https://api.example.com/api/v1",
+    "https://example.com/api",
+  ])("does not reject ordinary text or URL shapes: %s", (value) => {
+    expect(containsSensitiveText(value)).toBe(false);
+  });
+
+  it.each([
+    "sk-live-rawSecret123",
+    "case_sk-live-rawSecret123",
+    "api_key=raw-string-key",
+    "Bearer abc123",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+    "person@example.com",
+    "https://user:pass@example.com/hook",
+  ])("retains credential and email shape rejection: %s", (value) => {
+    expect(containsSensitiveText(value)).toBe(true);
+  });
+});
+
 describe("evaluation adapter security validation", () => {
   beforeEach(() => {
     mocks.createEvaluation.mockClear();
@@ -80,6 +112,13 @@ describe("evaluation adapter security validation", () => {
   it.each([
     ["an empty map", {}],
     ["an exact sha256 reference", { search: `sha256:${"a".repeat(64)}` }],
+    [
+      "ordinary tool names",
+      {
+        get_customer: `sha256:${"a".repeat(64)}`,
+        rotate_api_key: `sha256:${"b".repeat(64)}`,
+      },
+    ],
   ])("accepts %s for tool fixtures", async (_label, fixtures) => {
     const form = validForm();
     form.set("baseline.tool_fixtures", JSON.stringify(fixtures));
@@ -123,7 +162,9 @@ describe("evaluation adapter security validation", () => {
     ["a bare query delimiter", "https://example.com/hook?", "must not include a query string"],
     ["a fragment", "https://example.com/hook#details", "must not include a fragment"],
     ["a bare fragment delimiter", "https://example.com/hook#", "must not include a fragment"],
-    ["sensitive path text", "https://example.com/raw-customer-output", "must not contain sensitive text"],
+    ["a credential-shaped path", "https://example.com/sk-live-rawSecret123", "must not contain sensitive text"],
+    ["an underscore-prefixed credential-shaped path", "https://example.com/case_sk-live-rawSecret123", "must not contain sensitive text"],
+    ["a credential assignment in the path", "https://example.com/api_key=raw-string-key", "must not contain sensitive text"],
     ["an email address", "https://example.com/person@example.com", "must not contain sensitive text"],
     ["a missing hostname", "https:///hook", "must include a hostname"],
   ])("rejects an HTTP adapter URL with %s without echoing it", async (_label, url, message) => {
@@ -151,6 +192,8 @@ describe("evaluation adapter security validation", () => {
   it.each([
     "https://example.com/hook",
     "http://localhost:8080/case_042/ask",
+    "https://api.example.com/api/v1",
+    "https://example.com/api",
   ])("accepts a safe HTTP adapter URL: %s", async (url) => {
     const form = validForm();
     form.set("baseline.adapter", JSON.stringify({ type: "http", url }));
