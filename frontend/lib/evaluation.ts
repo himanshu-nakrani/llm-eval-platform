@@ -57,6 +57,8 @@ export function outcomeLabel(outcome: PairedOutcome): string {
       return "Tie";
     case "pending":
       return "Pending evidence";
+    case "needs_review":
+      return "Needs review";
   }
 }
 

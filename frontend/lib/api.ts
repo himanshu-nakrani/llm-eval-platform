@@ -202,9 +202,10 @@ type DatasetDetailWire =
       cases?: DatasetDetail["cases"];
     };
 
-export async function getDataset(datasetId: string): Promise<DatasetDetail> {
+export async function getDataset(datasetId: string, revision?: number): Promise<DatasetDetail> {
+  const query = revision === undefined ? "" : `?revision=${encodeURIComponent(String(revision))}`;
   const response = await apiFetch<DatasetDetailWire>(
-    `/datasets/${encodeURIComponent(datasetId)}`,
+    `/datasets/${encodeURIComponent(datasetId)}${query}`,
   );
   if ("dataset" in response) {
     return {

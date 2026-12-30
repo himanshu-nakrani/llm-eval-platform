@@ -122,6 +122,7 @@ export interface DatasetRevision {
 }
 
 export interface DatasetDetail extends Dataset {
+  selected_revision?: number;
   revisions: DatasetRevision[];
   cases?: CaseRecord[];
 }
@@ -253,7 +254,7 @@ export interface CaseArmResult {
   scores?: Score[];
 }
 
-export type PairedOutcome = "win" | "loss" | "tie" | "pending";
+export type PairedOutcome = "win" | "loss" | "tie" | "pending" | "needs_review";
 
 export interface EvaluationCaseResult {
   case_id: string;

@@ -68,7 +68,7 @@ export function CaseResults({ detail }: { detail: EvaluationDetail }) {
                   </th>
                   <td><ArmResultCell result={result} arm="baseline" /></td>
                   <td><ArmResultCell result={result} arm="candidate" /></td>
-                  <td><Badge tone={outcome === "win" ? "positive" : outcome === "loss" ? "critical" : outcome === "pending" ? "warning" : "neutral"}><span data-outcome={outcome}>{outcomeLabel(outcome)}</span></Badge></td>
+                  <td><Badge tone={outcome === "win" ? "positive" : outcome === "loss" ? "critical" : outcome === "pending" || outcome === "needs_review" ? "warning" : "neutral"}><span data-outcome={outcome}>{outcomeLabel(outcome)}</span></Badge></td>
                   <td>
                     <details className="result-evidence">
                       <summary>{scores.length} scores · {reviews.length} reviews</summary>

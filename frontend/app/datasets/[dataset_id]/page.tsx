@@ -4,6 +4,7 @@ import Link from "next/link";
 import { FixtureForm, RevisionEditor } from "@/components/dataset-forms";
 import { Badge, EmptyState, ErrorNotice, JsonBlock, PageHeader } from "@/components/ui";
 import { getDataset } from "@/lib/api";
+import { ApiError } from "@/lib/errors";
 import { formatDateTime, formatNumber } from "@/lib/format";
 import type { CaseRecord } from "@/lib/types";
 
@@ -22,14 +23,32 @@ export default async function DatasetDetailPage({
   const { dataset_id: datasetId } = await params;
   const query = await searchParams;
   try {
-    const dataset = await getDataset(datasetId);
-    const revisions = [...dataset.revisions].sort((left, right) => right.revision - left.revision);
     const requestedRevision = Array.isArray(query.revision) ? query.revision[0] : query.revision;
-    const selectedRevision = requestedRevision ? Number(requestedRevision) : dataset.current_revision;
-    const selected = revisions.find((revision) => revision.revision === selectedRevision);
-    const nestedCases = revisions.flatMap((revision) => revision.cases ?? []);
-    const allCases: CaseRecord[] = dataset.cases && dataset.cases.length > 0 ? dataset.cases : nestedCases;
+    let revision: number | undefined;
+    if (requestedRevision !== undefined) {
+      revision = Number(requestedRevision);
+      if (
+        requestedRevision.trim() === "" ||
+        !Number.isSafeInteger(revision) ||
+        revision < 0
+      ) {
+        throw new ApiError(
+          400,
+          "invalid_revision",
+          "Dataset revision must be a non-negative integer.",
+          null,
+        );
+      }
+    }
+
+    const dataset = await getDataset(datasetId, revision);
+    const revisions = [...dataset.revisions].sort((left, right) => right.revision - left.revision);
+    const selectedRevision = dataset.selected_revision ?? revision ?? dataset.current_revision;
+    const selected = revisions.find((item) => item.revision === selectedRevision);
+    const nestedCases = revisions.flatMap((item) => item.cases ?? []);
+    const allCases: CaseRecord[] = dataset.cases ?? nestedCases;
     const selectedCases: CaseRecord[] =
+      dataset.cases ??
       selected?.cases ??
       allCases.filter((item) =>
         item.revision === undefined
