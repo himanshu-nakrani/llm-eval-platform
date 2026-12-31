@@ -442,6 +442,25 @@ def test_invalid_sanitized_output_schema_has_no_route_persistence(route_env: Rou
     assert dataset.current_revision == 0
 
 
+def test_dataset_ids_are_route_safe_and_credential_free(route_env: RouteEnv) -> None:
+    env = route_env
+    for index, dataset_id in enumerate(("team/dataset", "../dataset", "sk-live-rawSecret123")):
+        response = env.client.post(
+            "/v1/datasets",
+            headers=_headers(env, f"invalid-dataset-{index}-{uuid4().hex}"),
+            json={"id": dataset_id, "name": "Dataset"},
+        )
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "invalid_dataset_id"
+
+    with Session(env.engine) as session:
+        assert session.scalars(
+            select(Dataset).where(Dataset.tenant_id == env.tenant_a)
+        ).all() == []
+
+    assert _create_dataset(env, "sourceful-rag").status_code == 201
+
+
 def test_list_and_detail_never_include_referenced_fixture_payload(route_env: RouteEnv) -> None:
     env = route_env
     payload_marker = f"fixture-payload-{uuid4().hex}"

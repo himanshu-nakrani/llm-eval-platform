@@ -471,6 +471,12 @@ def create_dataset(
         code="invalid_dataset_id",
         message="Dataset ID must be a nonblank string",
     )
+    dataset_id = _validated_identifier(
+        dataset_id,
+        pattern=_OPAQUE_IDENTIFIER_PATTERN,
+        code="invalid_dataset_id",
+        message="Dataset ID must be a route-safe opaque identifier",
+    )
     name = _normalized_string(
         name,
         field="Dataset name",
