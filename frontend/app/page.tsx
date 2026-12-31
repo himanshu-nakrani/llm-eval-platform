@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { EvaluationTable } from "@/components/evaluation-table";
+import { ReleaseOutcomes } from "@/components/release-outcomes";
 import { EmptyState, ErrorNotice, PageHeader } from "@/components/ui";
 import { getDatasets, getEvaluations, getTraces } from "@/lib/api";
 import { formatNumber } from "@/lib/format";
@@ -24,10 +25,12 @@ export default async function OverviewPage() {
         actions={
           <div className="button-row">
             <Link className="button button-primary" href="/evaluations">Open evaluations</Link>
-            <Link className="button button-secondary" href="/calibrations">Grader calibration</Link>
+            <Link className="button button-secondary" href="/reviews">Review queue</Link>
           </div>
         }
       />
+
+      {evaluationsResult.status === "fulfilled" ? <ReleaseOutcomes evaluations={evaluations} /> : null}
 
       <section className="workflow-grid" aria-label="Release evidence workflow">
         <article><span className="step-number">01</span><h2>Capture</h2><p>Follow parent-linked spans and keep unapproved payloads out of view.</p><Link className="text-link" href="/traces">Inspect traces</Link></article>
