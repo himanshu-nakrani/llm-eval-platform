@@ -10,7 +10,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, field_validator
 
-from .security import sanitize_http_url, validate_category, validate_run_id
+from .security import contains_sensitive_text, sanitize_http_url, validate_category, validate_run_id
 
 
 class ContractModel(BaseModel):
@@ -55,6 +55,13 @@ class ArmPin(ContractModel):
     tool_fixtures: dict[str, FixtureRef] | None = None
     adapter: Annotated[FixtureAdapter | HTTPAdapter, Field(discriminator="type")]
     payload_approval: PayloadApproval | None = None
+
+    @field_validator("app_revision", "prompt_revision", "model", "provider_revision")
+    @classmethod
+    def reject_credential_shaped_values(cls, value: str) -> str:
+        if contains_sensitive_text(value):
+            raise ValueError("Arm pin fields must not contain credential-like text")
+        return value
 
 
 class GatePin(ContractModel):

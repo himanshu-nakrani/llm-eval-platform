@@ -113,10 +113,13 @@ class RetryPolicy:
         delay = exponential * (1.0 - self.jitter * random_value)
         if retry_after:
             try:
-                delay = max(delay, max(0.0, float(retry_after)))
+                server_delay = float(retry_after)
             except ValueError:
                 pass
-        return min(self.max_delay, delay)
+            else:
+                if math.isfinite(server_delay) and server_delay >= 0:
+                    delay = max(delay, server_delay)
+        return delay
 
 
 @dataclass(frozen=True)

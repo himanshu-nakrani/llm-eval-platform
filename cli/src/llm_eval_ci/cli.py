@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from . import __version__
 from .client import EvaluationClient, decision_exit_code
-from .errors import CIError, PublishError, UsageError
+from .errors import CIError, UsageError
 from .github import publish_pr_comment
 from .models import DecisionResponse, EvaluationRequest
 from .report import redact_secrets, render_markdown, render_timeout_markdown, resolve_report_url
@@ -136,12 +136,7 @@ def _publish_or_print(markdown: str, *, no_publish: bool, request_timeout: float
     if no_publish:
         print(markdown)
         return
-    try:
-        published = publish_pr_comment(markdown, timeout=request_timeout)
-    except PublishError:
-        # The report remains available even when the optional comment cannot be published.
-        print(markdown)
-        raise
+    published = publish_pr_comment(markdown, timeout=request_timeout)
     if not published:
         print(markdown)
 
@@ -153,7 +148,13 @@ def _report(
     secrets: tuple[str, ...],
     exit_code: int,
 ) -> None:
-    url = resolve_report_url(client.report_url(decision.run_id), decision.run_id, args.report_url, secrets)
+    url = (
+        resolve_report_url(
+            client.report_url(decision.run_id), decision.run_id, args.report_url, secrets
+        )
+        if args.report_url
+        else None
+    )
     markdown = render_markdown(decision, url, secrets=secrets, exit_code=exit_code)
     _publish_or_print(markdown, no_publish=args.no_publish, request_timeout=args.request_timeout)
 
@@ -213,11 +214,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             if result.decision is not None:
                 _report(result.decision, client, args, secrets, result.exit_code)
             else:
-                url = resolve_report_url(
-                    client.report_url(result.run_id),
-                    result.run_id,
-                    args.report_url,
-                    secrets,
+                url = (
+                    resolve_report_url(
+                        client.report_url(result.run_id),
+                        result.run_id,
+                        args.report_url,
+                        secrets,
+                    )
+                    if args.report_url
+                    else None
                 )
                 markdown = render_timeout_markdown(
                     result.run_id,

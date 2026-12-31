@@ -62,6 +62,9 @@ runs:
       env:
         LLM_EVAL_API_KEY: ${{ inputs.api-key }}
         LLM_EVAL_API_URL: ${{ inputs.api-url }}
+        GITHUB_TOKEN: ${{ github.token }}
+        GITHUB_REPOSITORY: ${{ github.repository }}
+        LLM_EVAL_PR_NUMBER: ${{ github.event.pull_request.number }}
         EVALUATION_JSON: ${{ inputs.evaluation }}
         EVALUATION_TIMEOUT: ${{ inputs.timeout }}
         EVALUATION_REVIEW_EXIT_CODE: ${{ inputs.review-exit-code }}

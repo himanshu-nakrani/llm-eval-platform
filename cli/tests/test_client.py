@@ -11,7 +11,7 @@ from llm_eval_ci.client import (
     decision_exit_code,
     stable_idempotency_key,
 )
-from llm_eval_ci.errors import APIError, IdempotencyConflict
+from llm_eval_ci.errors import APIError, EvaluationTimeout, IdempotencyConflict
 from llm_eval_ci.models import DecisionResponse, EvaluationRequest, SubmitResponse
 from llm_eval_ci.report import render_markdown
 
@@ -89,6 +89,29 @@ def test_payload_approval_is_omitted_by_default() -> None:
     body = evaluation().canonical_body()
     assert "payload_approval" not in body["baseline"]
     assert "payload_approval" not in body["candidate"]
+
+
+@pytest.mark.parametrize(
+    "field", ["app_revision", "prompt_revision", "model", "provider_revision"]
+)
+@pytest.mark.parametrize(
+    "value", ["sk-live-rawSecret123", "api_key=raw-string-key", "Bearer raw-string-token"]
+)
+def test_arm_pins_reject_credential_shaped_values_without_echo(field: str, value: str) -> None:
+    body = evaluation().canonical_body()
+    body["candidate"][field] = value
+
+    with pytest.raises(ValueError) as caught:
+        EvaluationRequest.model_validate(body)
+
+    assert value not in str(caught.value)
+
+
+def test_arm_pin_allows_model_v1() -> None:
+    parsed = evaluation()
+
+    assert parsed.baseline.model == "model-v1"
+    assert parsed.candidate.model == "model-v1"
 
 
 @pytest.mark.parametrize(
@@ -268,11 +291,13 @@ def submitted() -> httpx.Response:
 class FakeClock:
     def __init__(self) -> None:
         self.value = 0.0
+        self.sleeps: list[float] = []
 
     def time(self) -> float:
         return self.value
 
     def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
         self.value += seconds
 
 
@@ -346,6 +371,68 @@ def test_idempotency_key_is_stable_across_submit_retries() -> None:
     assert len(keys) == 2
     assert keys[0] == keys[1] == stable_idempotency_key(evaluation())
     assert bodies[0] == bodies[1]
+
+
+def test_submit_honors_retry_after_beyond_the_local_backoff_cap() -> None:
+    clock = FakeClock()
+    responses = iter(
+        [httpx.Response(429, headers={"Retry-After": "30"}), submitted()]
+    )
+    request_count = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        return next(responses)
+
+    policy = RetryPolicy(max_attempts=2, initial_delay=1, max_delay=2, jitter=0)
+    with EvaluationClient(
+        "https://eval.test", "secret", transport=httpx.MockTransport(handler)
+    ) as client:
+        result = client.submit(
+            evaluation(),
+            retry_policy=policy,
+            deadline=clock.time() + 60,
+            sleeper=clock.sleep,
+            clock=clock.time,
+            random_source=lambda: 0,
+        )
+
+    assert result.run_id == "run-1"
+    assert request_count == 2
+    assert clock.sleeps == [30]
+    assert clock.value == 30
+
+
+def test_submit_retry_after_never_sleeps_past_the_overall_deadline() -> None:
+    clock = FakeClock()
+    responses = iter(
+        [httpx.Response(429, headers={"Retry-After": "30"}), submitted()]
+    )
+    request_count = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal request_count
+        request_count += 1
+        return next(responses)
+
+    policy = RetryPolicy(max_attempts=2, initial_delay=1, max_delay=2, jitter=0)
+    with EvaluationClient(
+        "https://eval.test", "secret", transport=httpx.MockTransport(handler)
+    ) as client:
+        with pytest.raises(EvaluationTimeout):
+            client.submit(
+                evaluation(),
+                retry_policy=policy,
+                deadline=clock.time() + 10,
+                sleeper=clock.sleep,
+                clock=clock.time,
+                random_source=lambda: 0,
+            )
+
+    assert request_count == 1
+    assert clock.sleeps == [10]
+    assert clock.value == 10
 
 
 def test_idempotency_conflict_is_distinct_and_correlation_aware() -> None:
