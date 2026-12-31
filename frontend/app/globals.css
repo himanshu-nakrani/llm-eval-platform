@@ -280,13 +280,25 @@ code {
 .case-list,
 .queue-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2rem;
+}
+
+.page-stack > *,
+.case-list > *,
+.queue-list > * {
+  min-width: 0;
 }
 
 .page-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
   justify-items: start;
+}
+
+.page-section > * {
+  min-width: 0;
 }
 
 .page-header {
@@ -356,6 +368,10 @@ code {
   justify-content: space-between;
   gap: 1rem;
   margin-bottom: 1rem;
+}
+
+.section-heading > div {
+  min-width: 0;
 }
 
 .section-heading h2,
@@ -707,6 +723,7 @@ code {
 
 .table-scroll,
 .waterfall-scroll {
+  min-width: 0;
   max-width: 100%;
   overflow: auto;
   border: 1px solid var(--line);
@@ -1208,7 +1225,7 @@ progress {
 
 @media (max-width: 1050px) {
   .content-with-sidebar {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .site-header-inner {
@@ -1272,7 +1289,7 @@ progress {
   .summary-grid,
   .two-columns,
   .interval-card {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .revision-loader {
