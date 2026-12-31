@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llm-eval-instrumentation"
+version = "0.1.0"
+description = "Privacy-preserving asynchronous instrumentation for LLM Evaluation"
+requires-python = ">=3.11"
+dependencies = [
+  "httpx>=0.27,<1",
+]
+
+[project.optional-dependencies]
+fastapi = ["fastapi>=0.115,<1"]
+test = [
+  "pytest>=8.3,<9",
+  "fastapi>=0.115,<1",
+  "pydantic>=2.7,<3",
+  "SQLAlchemy>=2.0,<2.1",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+llm_eval_instrumentation = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q"
