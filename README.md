@@ -2,7 +2,7 @@
 
 **Release evidence, not aggregate averages.**
 
-A private, self-hosted platform for deciding whether an LLM application change is safe to ship. It connects private trace ingestion, immutable evaluation datasets, paired baseline/candidate runs, deterministic policy checks, calibrated model grading, append-only human review, and an enforceable CI decision.
+A private, self-hosted platform for deciding whether an LLM application change is safe to ship. It connects private trace ingestion, immutable evaluation datasets, paired baseline/candidate runs, deterministic policy checks, historical calibration evidence, append-only human review, and an enforceable CI decision.
 
 A critical violation blocks a release regardless of aggregate improvement. Missing mandatory evidence never counts as a pass.
 
@@ -14,12 +14,12 @@ A critical violation blocks a release regardless of aggregate improvement. Missi
 
 | Area | Implementation |
 | --- | --- |
-| Trace observability | OpenTelemetry-shaped request, retrieval, tool, and model spans; idempotent batch ingest; out-of-order parent handling; explicit partial traces; span waterfall UI. |
+| Trace observability | OpenTelemetry-shaped request, retrieval, tool, and model spans; idempotent batch ingest and replay without consuming rate-limit capacity; out-of-order parent handling; explicit partial traces; span waterfall UI. |
 | Privacy by default | Operational metadata without raw payloads; explicit reviewer approval and redaction for payload capture; content-addressed fixtures with a seven-day default TTL. |
-| Frozen evaluations | Immutable dataset revisions and pins for app, prompt, model, provider, tools, rubric, grader, adapters, and gate policy. |
-| Explainable decisions | Deterministic checks before model judgement, paired pass rates, seeded bootstrap intervals, cost/latency measures, failed-rule evidence, and critical-violation vetoes. |
+| Frozen evaluations | Immutable dataset revisions and pins for app, prompt, model, provider, tools, rubric, grader, adapters, and gate policy; database-backed execution claims prevent concurrent duplicate adapter calls. |
+| Explainable decisions | Deterministic checks with local-only JSON Schema and span/tool trajectory validation, paired pass rates, seeded bootstrap intervals, cost/latency measures, failed-rule evidence, and critical-violation vetoes. |
 | Human adjudication | Reason- and reviewer-attributed, append-only reviews. Automated scores remain queryable; reports show pre- and post-adjudication outcomes. |
-| Grader quality control | Exactly 100 double-reviewed calibration examples, an 80/20 calibration/held-out split, confusion matrices, category breakdowns, and an 85% held-out agreement kill switch. |
+| Historical calibration reports | Read-only 80/20 split membership, agreement, confusion matrices, and category breakdowns. Bare-label creation is removed and automated approval is disabled pending an evidence-backed double-review workflow. |
 | CI enforcement | Python client and composite GitHub Action with stable idempotency keys, bounded polling, explicit exit codes, and payload-free Markdown reports. |
 
 ## Worked release
@@ -46,10 +46,10 @@ flowchart LR
   Web -->|Server-only actions| API
   CI["Python CLI / GitHub Action"] -->|Frozen evaluation pins| API
   API --> DB[("PostgreSQL + pgvector")]
-  API -->|Nuance checks only| Gateway["External LLM gateway"]
+  API -. "Disabled pending evidence workflow" .-> Gateway["External LLM gateway"]
 ```
 
-PostgreSQL is required; there is no SQLite fallback. Model grading calls an external gateway only for nuance that deterministic checks cannot decide. Interactive OpenAPI pages are disabled; the HTTP contract lives in the route modules and [specification](docs/SPEC.md).
+PostgreSQL is required; there is no SQLite fallback. Normal evaluations currently route every nuance check to `needs_review` without calling the gateway. A standalone gateway client is retained for the future evidence workflow. Interactive OpenAPI pages are disabled; the HTTP contract lives in the route modules and [specification](docs/SPEC.md).
 
 ## Quick start with Docker Compose
 
@@ -117,10 +117,7 @@ This prepares the real fixture and dataset pins through the API, writes the allo
 | `LLM_EVAL_API_KEYS` | Backend | JSON object mapping API keys to `{ "tenant_id": "...", "roles": ["..."] }`. |
 | `PAYLOAD_TTL_DAYS` | Backend | Approved payload-fixture lifetime; default `7`. |
 | `TRACE_PARTIAL_AFTER_SECONDS` | Backend | Missing-parent grace period before a trace is partial; default `120`. |
-| `LLM_GATEWAY_URL` | Model grader | External gateway base URL for nuance grading. |
-| `LLM_GATEWAY_API_KEY` | Model grader | Gateway credential; keep it server-side. |
-| `LLM_GATEWAY_TIMEOUT_SECONDS` | Model grader | Gateway request timeout; default `10`. |
-| `EVAL_GRADER_MAX_CALLS_PER_RUN` | Model grader | Per-run model-call spend cap; default `1000`. |
+| `LLM_GATEWAY_URL`, `LLM_GATEWAY_API_KEY`, `LLM_GATEWAY_TIMEOUT_SECONDS` | Standalone grader client | Retained for the future evidence workflow; normal evaluations do not call the gateway while evidence-backed calibration is disabled. |
 | `API_URL` | Next.js server | Backend base URL used by server-only actions. |
 | `AUTH_SESSION_SECRET` | Next.js server | Secret of at least 32 bytes used to derive the session-encryption key. |
 | `AUTH_COOKIE_SECURE` | Next.js server | Set `true` behind HTTPS; `false` is only for a loopback HTTP demo. |
@@ -140,7 +137,7 @@ This prepares the real fixture and dataset pins through the API, writes the allo
 | Datasets | Dataset details, immutable revisions, and case editing. |
 | Evaluations | Frozen arm/gate pins, paired metrics, uncertainty intervals, failed rules, and example cases. |
 | Reviews | Append a reasoned adjudication without overwriting the automated score. |
-| Calibrations | Submit exactly 100 examples or find a report by exact grader and rubric pins; inspect the automated-quality kill switch. |
+| Calibrations | Find a historical report by exact grader, rubric, baseline-prompt, and candidate-prompt pins; inspect read-only metrics and disabled approval. |
 
 Sessions are encrypted with AES-256-GCM, stored in HTTP-only `SameSite=Strict` cookies, and expire after eight hours. API keys are used only by server actions and stored in encrypted sessions; they are not exposed as browser-readable configuration.
 
@@ -162,7 +159,7 @@ Write endpoints require an `Idempotency-Key` header. Replaying the same key and 
 | `POST /v1/datasets`; `POST /v1/datasets/{dataset_id}/revisions`; `GET /v1/datasets/{dataset_id}` | Create datasets and immutable case revisions. |
 | `POST /v1/evaluations`; `GET /v1/evaluations/{run_id}`; `GET /v1/evaluations/{run_id}/decision` | Submit frozen runs and retrieve reports or enforceable decisions. |
 | `POST /v1/cases/{case_id}/reviews`; `GET /v1/reviews` | Append and list human adjudications. |
-| `POST /v1/calibrations`; `GET /v1/calibrations/{calibration_id}` | Create and inspect pinned grader-calibration reports. |
+| `GET /v1/calibrations`; `GET /v1/calibrations/{calibration_id}` | Inspect read-only historical calibration reports. `POST /v1/calibrations` is removed and returns 405; automated approval is disabled. |
 | `GET /v1/whoami`; `GET /v1/health` | Resolve the current identity or check service health. |
 
 ## CI release gate
@@ -241,7 +238,7 @@ export LLM_EVAL_API_KEYS='{"local-demo-key":{"tenant_id":"demo","roles":["review
 python3 -m unittest scripts.test_demo
 ```
 
-The suites cover tenant isolation, replay and conflict behavior, privacy approval boundaries, out-of-order traces, immutable revisions, deterministic and model-assisted scoring, restart recovery, calibration, adjudication, decision explanations, and CI reporting. The trace acceptance fixture delivers 10,000 unique spans plus 1,000 duplicates in seeded random order and verifies exactly 10,000 stored spans with correct parent links.
+The suites cover tenant isolation, replay and conflict behavior, privacy approval boundaries, out-of-order traces, immutable revisions, deterministic scoring, standalone grader-client behavior, fail-closed nuance routing, restart recovery, historical calibration reports, adjudication, decision explanations, and CI reporting. The trace acceptance fixture delivers 10,000 unique spans plus 1,000 duplicates in seeded random order and verifies exactly 10,000 stored spans with correct parent links.
 
 Migration tests require `LLM_EVAL_TEST_DATABASE_URL`. They create and remove a unique temporary schema for upgrade, backfill, default, and downgrade checks; they never drop or recreate the `public` schema. Missing test configuration is an error, not a skip.
 
@@ -278,11 +275,11 @@ The frontend uses Next.js 16, strict TypeScript, server-only API actions, and Vi
 - Tenant and reviewer identity come from server configuration, not client-supplied identity fields. Cross-tenant object lookups return not found.
 - Unapproved payloads are discarded before persistence. Approved payloads must be explicitly marked redacted; ingest-only identities cannot approve their own payloads.
 - Metadata validation detects credential/email patterns and enforces opaque identifier shapes. It is not a classifier for arbitrary sensitive prose.
-- Deterministic checks still gate when model grading is unavailable. Nuance grading requires governed outputs, gateway configuration, and a matching pinned calibration with at least 85% held-out agreement; missing evidence routes to `needs_review`.
+- Automated nuance grading is disabled pending evidence-backed calibration collection. Normal runs route nuance checks to `needs_review` with zero gateway calls; deterministic checks still gate. Historical calibration rows are read-only and cannot enable approval.
 - Automated scores and human adjudications are separate append-only records. Reports derive effective outcomes without rewriting history.
 
 ## Current boundaries
 
-This is a single-operator, self-hosted implementation slice, not a public multi-tenant SaaS or a general-purpose APM. Instrumentation SDKs and the 20-rps overhead benchmark, MCP, retention purge/tombstones, and pgvector near-duplicate warnings are not implemented. The external `llm-gateway` is not bundled.
+This is a single-operator, self-hosted implementation slice, not a public multi-tenant SaaS or a general-purpose APM. Evidence-backed calibration runs and blinded double-review collection are not implemented: bare-label creation is removed, historical approval is disabled, and nuance checks fail closed. Instrumentation SDKs and the 20-rps overhead benchmark, MCP, retention purge/tombstones, and pgvector near-duplicate warnings are also not implemented. The external `llm-gateway` is not bundled.
 
 The full target contract and non-goals are in [docs/SPEC.md](docs/SPEC.md). Private portfolio project; specification status: Draft v1.
