@@ -27,10 +27,13 @@ export function safeProviderError(value: unknown): string {
 
 export function formatScoreValue(value: unknown): string {
   if (value === null || value === undefined) return "Not reported";
-  if (typeof value === "boolean" || typeof value === "number") {
+  if (typeof value === "boolean") return String(value);
+  if (typeof value === "number") {
     return Number.isFinite(value) ? String(value) : "Not reported";
   }
-  return value === "pass" || value === "fail" ? value : "Reported value withheld";
+  return value === "pass" || value === "fail" || value === "needs_review" || value === "available"
+    ? value
+    : "Reported value withheld";
 }
 
 function safeString(value: unknown, pattern: RegExp): string | undefined {

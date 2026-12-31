@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/session", () => ({ getSession: mocks.getSession }));
 
-import { getTraces, verifyApiKey } from "@/lib/api";
+import { createFixture, getTraces, verifyApiKey } from "@/lib/api";
 
 const originalEnv = {
   API_URL: process.env.API_URL,
@@ -77,6 +77,56 @@ describe("per-reviewer API authentication", () => {
     expect(url).toBe("https://api.example.test/v1/traces");
     expect(headers.get("X-API-Key")).toBe("reviewer-a-private-key");
     expect(headers.get("X-API-Key")).not.toBe("shared-key-must-not-be-used");
+  });
+
+  it("refuses a redirect instead of forwarding the API key cross-origin", async () => {
+    mocks.getSession.mockResolvedValue({
+      apiKey: "reviewer-private-key",
+      identity: {
+        tenant_id: "tenant-a",
+        roles: ["reviewer"],
+        reviewer_id: "reviewer-a",
+      },
+      expiresAt: Date.now() + 60_000,
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      if (String(input).startsWith("https://other.example.test/")) {
+        return new Response(JSON.stringify({ traces: [] }), { status: 200 });
+      }
+      if (init?.redirect === "error") {
+        throw new TypeError("Redirect refused");
+      }
+      return fetchMock("https://other.example.test/v1/traces", init);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getTraces()).rejects.toMatchObject({ code: "api_unavailable" });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[1]?.redirect).toBe("error");
+    expect(fetchMock.mock.calls.some(([input]) => String(input).startsWith("https://other.example.test/"))).toBe(false);
+  });
+
+  it("rejects nested non-finite JSON numbers before any HTTP request", async () => {
+    mocks.getSession.mockResolvedValue({
+      apiKey: "reviewer-private-key",
+      identity: {
+        tenant_id: "tenant-a",
+        roles: ["reviewer"],
+        reviewer_id: "reviewer-a",
+      },
+      expiresAt: Date.now() + 60_000,
+    });
+    const fetchMock = fetchReturning({ ref: "sha256:unused" });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(createFixture({
+      content: { nested: [{ overflow: Number.POSITIVE_INFINITY }] },
+      payload_approved: true,
+      redaction_state: "redacted",
+    })).rejects.toMatchObject({ code: "invalid_request" });
+
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("validates a login key with one whoami call and no existing session", async () => {

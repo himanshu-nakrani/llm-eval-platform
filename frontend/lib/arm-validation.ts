@@ -1,8 +1,30 @@
 import { z } from "zod";
 
-import { validateHttpAdapterUrl } from "@/lib/privacy";
+import { containsSensitiveText, validateHttpAdapterUrl } from "@/lib/privacy";
 
 const requiredString = z.string().trim().min(1);
+const armPinStringSchema = requiredString.superRefine((value, context) => {
+  if (containsSensitiveText(value)) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Arm pin values must not contain credentials or sensitive text.",
+    });
+  }
+});
+
+export const datasetIdSchema = requiredString.max(128).superRefine((value, context) => {
+  if (
+    !/^[A-Za-z0-9_.:-]+$/.test(value) ||
+    value === "." ||
+    value === ".." ||
+    containsSensitiveText(value)
+  ) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Dataset ID must be a route-safe identifier without credentials or sensitive text.",
+    });
+  }
+});
 const fixtureReferenceSchema = z.custom<`sha256:${string}`>(
   (value) =>
     typeof value === "string" && /^sha256:[0-9a-f]{64}$/.test(value),
@@ -29,7 +51,7 @@ const payloadApprovalSchema = z
 
 const adapterSchema = z.discriminatedUnion("type", [
   z
-    .object({ type: z.literal("fixture"), ref: requiredString })
+    .object({ type: z.literal("fixture"), ref: armPinStringSchema })
     .strict(),
   z
     .object({
@@ -41,10 +63,10 @@ const adapterSchema = z.discriminatedUnion("type", [
 
 export const armSchema = z
   .object({
-    app_revision: requiredString,
-    prompt_revision: requiredString,
-    model: requiredString,
-    provider_revision: requiredString,
+    app_revision: armPinStringSchema,
+    prompt_revision: armPinStringSchema,
+    model: armPinStringSchema,
+    provider_revision: armPinStringSchema,
     tool_fixtures: toolFixturesSchema.optional(),
     adapter: adapterSchema,
     payload_approval: payloadApprovalSchema.optional(),

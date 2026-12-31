@@ -13,17 +13,19 @@ const validPins = {
 };
 
 describe("historical calibration lookup pin validation", () => {
-  it("accepts and trims all four exact pins", () => {
-    const result = calibrationPinsSchema.safeParse({
+  it("preserves all four exact pins without trimming their identity", () => {
+    const spacedPins = {
       grader_revision: "  grader-v1  ",
       rubric_revision: 0,
       baseline_prompt_revision: "  baseline-v1  ",
       candidate_prompt_revision: "  candidate-v1  ",
-    });
+    };
+    const result = calibrationPinsSchema.safeParse(spacedPins);
 
     expect(result.success).toBe(true);
     if (result.success) {
-      expect(result.data).toEqual({ ...validPins, rubric_revision: 0 });
+      expect(result.data).toEqual(spacedPins);
+      expect(result.data.baseline_prompt_revision).not.toBe(validPins.baseline_prompt_revision);
     }
   });
 

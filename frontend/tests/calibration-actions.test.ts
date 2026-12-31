@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   createFixture: vi.fn(),
   createReview: vi.fn(),
   getLatestCalibration: vi.fn(async (..._args: unknown[]) => ({ id: "calibration-1" })),
+  getDataset: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -14,6 +15,7 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/api", () => mocks);
 
 import { lookupLatestCalibrationAction } from "@/lib/actions";
+import { ApiError } from "@/lib/errors";
 
 function validForm(): FormData {
   const form = new FormData();
@@ -29,7 +31,7 @@ describe("historical calibration lookup action", () => {
     vi.clearAllMocks();
   });
 
-  it("looks up the latest read-only report with all four exact trimmed pins", async () => {
+  it("looks up the latest read-only report with all four raw exact pins", async () => {
     const state = await lookupLatestCalibrationAction({ status: "idle" }, validForm());
 
     expect(state).toEqual({
@@ -38,6 +40,35 @@ describe("historical calibration lookup action", () => {
       href: "/calibrations/calibration-1",
     });
     expect(mocks.getLatestCalibration).toHaveBeenCalledWith(
+      " grader-v1 ",
+      1,
+      " baseline-v1 ",
+      " candidate-v1 ",
+    );
+  });
+
+  it("distinguishes a raw spaced pin from a trimmed different pin", async () => {
+    mocks.getLatestCalibration.mockImplementation(async (...args: unknown[]) => {
+      if (args[2] === " baseline-v1 " && args[3] === " candidate-v1 ") {
+        return { id: "calibration-spaced" };
+      }
+      throw new ApiError(404, "not_found", "No calibration matches those exact pins.", null);
+    });
+
+    const rawState = await lookupLatestCalibrationAction({ status: "idle" }, validForm());
+    expect(rawState).toMatchObject({ status: "success", href: "/calibrations/calibration-spaced" });
+
+    const trimmedForm = validForm();
+    trimmedForm.set("grader_revision", "grader-v1");
+    trimmedForm.set("baseline_prompt_revision", "baseline-v1");
+    trimmedForm.set("candidate_prompt_revision", "candidate-v1");
+    const trimmedState = await lookupLatestCalibrationAction({ status: "idle" }, trimmedForm);
+
+    expect(trimmedState).toEqual({
+      status: "error",
+      message: "No calibration matches those exact pins.",
+    });
+    expect(mocks.getLatestCalibration).toHaveBeenLastCalledWith(
       "grader-v1",
       1,
       "baseline-v1",

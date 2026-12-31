@@ -297,10 +297,19 @@ export interface EvaluationDetail {
   p95_latency_ms?: ArmValues<number>;
 }
 
+export type SafeDecisionScalar =
+  | boolean
+  | number
+  | null
+  | "pass"
+  | "fail"
+  | "needs_review"
+  | "available";
+
 export interface FailedRule {
   rule: string;
-  threshold: number;
-  observed: number;
+  threshold: SafeDecisionScalar;
+  observed: SafeDecisionScalar;
   denominator: number;
   slice: string;
   example_case_ids?: string[];
@@ -380,6 +389,11 @@ export interface Calibration {
   approval_reason: typeof CALIBRATION_EVIDENCE_REQUIRED;
   created_by: string;
   created_at: string | null;
+}
+
+export interface RevisionLoadState extends ActionState {
+  cases?: CaseInput[];
+  revision?: number;
 }
 
 export interface ActionState {

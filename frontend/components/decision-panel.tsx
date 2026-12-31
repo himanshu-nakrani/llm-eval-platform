@@ -3,6 +3,7 @@ import Link from "next/link";
 import { DecisionBadge } from "@/components/decision-badge";
 import { StateBadge } from "@/components/ui";
 import { decisionDescription } from "@/lib/decision";
+import { formatScoreValue } from "@/lib/governed";
 import {
   formatCost,
   formatDeltaInterval,
@@ -124,8 +125,8 @@ export function DecisionPanel({
                 {decision.failed_rules.map((rule, index) => (
                   <tr key={`${rule.rule}-${rule.slice}-${index}`}>
                     <th scope="row"><code>{rule.rule}</code></th>
-                    <td>{rule.observed}</td>
-                    <td>{rule.threshold}</td>
+                    <td>{formatScoreValue(rule.observed)}</td>
+                    <td>{formatScoreValue(rule.threshold)}</td>
                     <td>{formatNumber(rule.denominator)}</td>
                     <td>{rule.slice}</td>
                     <td><CaseLinks caseIds={rule.example_case_ids ?? []} datasetId={detail.dataset.id} revision={detail.dataset.revision} /></td>

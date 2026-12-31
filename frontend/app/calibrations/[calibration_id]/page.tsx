@@ -21,7 +21,7 @@ export default async function CalibrationDetailPage({
         <PageHeader
           eyebrow="Pinned grader calibration"
           title={calibration.id}
-          description={`Grader ${calibration.grader_revision} · rubric revision ${calibration.rubric_revision} · baseline prompt ${calibration.baseline_prompt_revision?.trim() || "missing (legacy)"} · candidate prompt ${calibration.candidate_prompt_revision?.trim() || "missing (legacy)"}`}
+          description={`Grader ${calibration.grader_revision} · rubric revision ${calibration.rubric_revision} · baseline prompt ${calibration.baseline_prompt_revision ?? "missing (legacy)"} · candidate prompt ${calibration.candidate_prompt_revision ?? "missing (legacy)"}`}
           actions={<Link className="button button-secondary" href="/calibrations">Back to calibrations</Link>}
         />
         <CalibrationReport calibration={calibration} />

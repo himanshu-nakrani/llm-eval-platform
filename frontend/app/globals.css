@@ -876,6 +876,10 @@ input[type="checkbox"] {
   overflow-wrap: anywhere;
 }
 
+.legacy-pin {
+  white-space: pre-wrap;
+}
+
 .hash-text {
   display: block;
   max-width: 24rem;

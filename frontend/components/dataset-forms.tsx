@@ -6,6 +6,7 @@ import {
   createDatasetAction,
   createFixtureAction,
   createRevisionAction,
+  loadDatasetRevisionAction,
 } from "@/lib/actions";
 import type { CaseInput, DatasetRevision } from "@/lib/types";
 import { initialActionState, useRefreshOnSuccess } from "@/components/form-shared";
@@ -127,23 +128,17 @@ export function RevisionEditor({
   revisions: DatasetRevision[];
   cases: CaseInput[];
 }) {
-  const casesAtRevision = (revision: number): CaseInput[] => {
-    const nested = revisions.find((item) => item.revision === revision)?.cases;
-    if (nested) {
-      return nested;
-    }
-    const versioned = cases.filter((item) =>
-      "revision" in item ? item.revision === revision : revision === currentRevision,
-    );
-    return versioned;
-  };
-
-  const initialCases = casesAtRevision(currentRevision);
+  const nestedCurrentCases = revisions.find((item) => item.revision === currentRevision)?.cases;
+  const initialCases = nestedCurrentCases ?? cases.filter((item) =>
+    !("revision" in item) || item.revision === undefined || item.revision === currentRevision
+  );
   const [selectedRevision, setSelectedRevision] = useState(currentRevision);
   const [drafts, setDrafts] = useState<CaseDraft[]>(() =>
     initialCases.length > 0 ? initialCases.map(draftFromCase) : [blankDraft()],
   );
   const [loadMessage, setLoadMessage] = useState<string>();
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadPending, setLoadPending] = useState(false);
   const [state, formAction, pending] = useActionState(
     createRevisionAction,
     initialActionState,
@@ -162,14 +157,27 @@ export function RevisionEditor({
     );
   }
 
-  function loadRevision() {
-    const loaded = casesAtRevision(selectedRevision);
-    setDrafts(loaded.length > 0 ? loaded.map(draftFromCase) : [blankDraft()]);
-    setLoadMessage(
-      loaded.length > 0
-        ? `Loaded ${loaded.length} cases from revision ${selectedRevision} as an editable copy.`
-        : `No cases were reported for revision ${selectedRevision}; the editor contains a blank draft.`,
-    );
+  async function loadRevision() {
+    setLoadPending(true);
+    setLoadFailed(false);
+    setLoadMessage(undefined);
+    try {
+      const loaded = await loadDatasetRevisionAction(datasetId, selectedRevision);
+      if (loaded.status === "success" && loaded.cases && loaded.cases.length > 0) {
+        setDrafts(loaded.cases.map(draftFromCase));
+        setLoadMessage(loaded.message);
+      } else {
+        setLoadFailed(true);
+        setLoadMessage(
+          loaded.message ?? "The historical revision could not be loaded. Current drafts were preserved.",
+        );
+      }
+    } catch {
+      setLoadFailed(true);
+      setLoadMessage("The historical revision could not be loaded. Current drafts were preserved.");
+    } finally {
+      setLoadPending(false);
+    }
   }
 
   return (
@@ -190,6 +198,7 @@ export function RevisionEditor({
             <select
               id="base-revision"
               value={selectedRevision}
+              disabled={loadPending}
               onChange={(event) => setSelectedRevision(Number(event.target.value))}
             >
               {revisions.map((revision) => (
@@ -199,12 +208,19 @@ export function RevisionEditor({
               ))}
             </select>
           </div>
-          <button className="button button-secondary" type="button" onClick={loadRevision}>
-            Load as editable copy
+          <button className="button button-secondary" type="button" onClick={loadRevision} disabled={loadPending}>
+            {loadPending ? "Loading revision…" : "Load as editable copy"}
           </button>
         </div>
       ) : null}
-      {loadMessage ? <p className="notice notice-info" role="status">{loadMessage}</p> : null}
+      {loadMessage ? (
+        <p
+          className={`notice ${loadFailed ? "notice-error" : "notice-info"}`}
+          role={loadFailed ? "alert" : "status"}
+        >
+          {loadMessage}
+        </p>
+      ) : null}
 
       <form action={formAction} className="form-stack">
         <input type="hidden" name="dataset_id" value={datasetId} />

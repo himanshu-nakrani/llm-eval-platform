@@ -88,6 +88,20 @@ describe("calibration report identity and historical evidence", () => {
     expect(html).toContain("candidate-v1");
   });
 
+  it("preserves spaced legacy pins as distinct exact identities", () => {
+    const spaced: Calibration = {
+      ...calibration,
+      baseline_prompt_revision: " baseline-v1 ",
+      candidate_prompt_revision: "  candidate-v1  ",
+    };
+    const html = renderToStaticMarkup(<CalibrationReport calibration={spaced} />);
+
+    expect(html).toContain('<code class="legacy-pin"> baseline-v1 </code>');
+    expect(html).toContain('<code class="legacy-pin">  candidate-v1  </code>');
+    expect(html).not.toContain('<code class="legacy-pin">baseline-v1</code>');
+    expect(html).not.toContain('<code class="legacy-pin">candidate-v1</code>');
+  });
+
   it("keeps missing legacy pins visibly warning-labelled", () => {
     const legacy: Calibration = {
       ...calibration,

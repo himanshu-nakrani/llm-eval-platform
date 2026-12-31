@@ -1,6 +1,10 @@
 import { z, type ZodError } from "zod";
 
-const requiredRevision = z.string().trim().min(1).max(128);
+const requiredRevision = z
+  .string()
+  .min(1)
+  .max(128)
+  .refine((value) => value.trim().length > 0);
 const rubricRevision = z.number().finite().int().nonnegative();
 
 export const calibrationPinsSchema = z

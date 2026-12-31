@@ -87,8 +87,8 @@ export function ConfusionMatrix({
 
 export function CalibrationReport({ calibration }: { calibration: Calibration }) {
   const { metrics } = calibration;
-  const baselinePromptRevision = calibration.baseline_prompt_revision?.trim() || null;
-  const candidatePromptRevision = calibration.candidate_prompt_revision?.trim() || null;
+  const baselinePromptRevision = calibration.baseline_prompt_revision;
+  const candidatePromptRevision = calibration.candidate_prompt_revision;
   const summaries = [
     {
       label: "Overall agreement",
@@ -122,8 +122,8 @@ export function CalibrationReport({ calibration }: { calibration: Calibration })
           <div><dt>Calibration ID</dt><dd>{calibration.id}</dd></div>
           <div><dt>Grader revision</dt><dd>{calibration.grader_revision}</dd></div>
           <div><dt>Rubric revision</dt><dd>{formatNumber(calibration.rubric_revision)}</dd></div>
-          <div><dt>Baseline prompt revision</dt><dd className={baselinePromptRevision ? undefined : "text-warning"}>{baselinePromptRevision ?? "Missing (legacy)"}</dd></div>
-          <div><dt>Candidate prompt revision</dt><dd className={candidatePromptRevision ? undefined : "text-warning"}>{candidatePromptRevision ?? "Missing (legacy)"}</dd></div>
+          <div><dt>Baseline prompt revision</dt><dd className={baselinePromptRevision === null ? "text-warning" : undefined}>{baselinePromptRevision === null ? "Missing (legacy)" : <code className="legacy-pin">{baselinePromptRevision}</code>}</dd></div>
+          <div><dt>Candidate prompt revision</dt><dd className={candidatePromptRevision === null ? "text-warning" : undefined}>{candidatePromptRevision === null ? "Missing (legacy)" : <code className="legacy-pin">{candidatePromptRevision}</code>}</dd></div>
           <div><dt>Sample size</dt><dd>{formatNumber(calibration.sample_size)}</dd></div>
           <div><dt>Created by</dt><dd>{calibration.created_by}</dd></div>
           <div><dt>Created</dt><dd>{formatDateTime(calibration.created_at)}</dd></div>

@@ -13,11 +13,18 @@ import {
   createEvaluation,
   createFixture,
   createReview,
+  getDataset,
   getLatestCalibration,
 } from "@/lib/api";
 import { ApiError } from "@/lib/errors";
-import { armSchema } from "@/lib/arm-validation";
-import type { ActionState, CaseInput, EvaluationRequest } from "@/lib/types";
+import { armSchema, datasetIdSchema } from "@/lib/arm-validation";
+import { containsNonFiniteNumber } from "@/lib/json";
+import type {
+  ActionState,
+  CaseInput,
+  EvaluationRequest,
+  RevisionLoadState,
+} from "@/lib/types";
 
 class ActionInputError extends Error {}
 
@@ -42,7 +49,7 @@ const caseSchema = z
 const evaluationSchema = z
   .object({
     dataset: z
-      .object({ id: requiredString, revision: positiveInteger })
+      .object({ id: datasetIdSchema, revision: positiveInteger })
       .strict(),
     baseline: armSchema,
     candidate: armSchema,
@@ -61,6 +68,11 @@ const evaluationSchema = z
 function readString(formData: FormData, key: string): string {
   const value = formData.get(key);
   return typeof value === "string" ? value.trim() : "";
+}
+
+function readRawString(formData: FormData, key: string): string {
+  const value = formData.get(key);
+  return typeof value === "string" ? value : "";
 }
 
 function readNumber(formData: FormData, key: string, label: string): number {
@@ -83,11 +95,16 @@ function readCheckbox(formData: FormData, key: string): boolean {
 }
 
 function parseJson(value: string, label: string): unknown {
+  let parsed: unknown;
   try {
-    return JSON.parse(value);
+    parsed = JSON.parse(value);
   } catch {
     throw new ActionInputError(`${label} must be valid JSON.`);
   }
+  if (containsNonFiniteNumber(parsed)) {
+    throw new ActionInputError(`${label} must contain only finite numbers.`);
+  }
+  return parsed;
 }
 
 function parseJsonObject(value: string, label: string): Record<string, unknown> {
@@ -197,7 +214,7 @@ export async function createDatasetAction(
 ): Promise<ActionState> {
   try {
     const input = z
-      .object({ id: requiredString, name: requiredString })
+      .object({ id: datasetIdSchema, name: requiredString })
       .strict()
       .parse({ id: readString(formData, "id"), name: readString(formData, "name") });
     const dataset = await createDataset(input);
@@ -218,7 +235,7 @@ export async function createRevisionAction(
   formData: FormData,
 ): Promise<ActionState> {
   try {
-    const datasetId = requiredString.parse(readString(formData, "dataset_id"));
+    const datasetId = datasetIdSchema.parse(readString(formData, "dataset_id"));
     const cases = parseCases(formData);
     const revision = await createDatasetRevision(datasetId, cases);
     revalidatePath("/datasets");
@@ -228,6 +245,38 @@ export async function createRevisionAction(
       status: "success",
       message: `Immutable revision ${revision.revision} created with manifest ${revision.manifest_hash}.`,
       href: `/datasets/${encodeURIComponent(datasetId)}?revision=${revision.revision}`,
+    };
+  } catch (error) {
+    return mutationError(error);
+  }
+}
+
+export async function loadDatasetRevisionAction(
+  datasetId: string,
+  revision: number,
+): Promise<RevisionLoadState> {
+  try {
+    const id = datasetIdSchema.parse(datasetId);
+    const selectedRevision = z.number().int().nonnegative().parse(revision);
+    const dataset = await getDataset(id, selectedRevision);
+    const selected = dataset.revisions.find((item) => item.revision === selectedRevision);
+    if (!selected) {
+      throw new ActionInputError(`Revision ${selectedRevision} was not returned by the API.`);
+    }
+    const reportedCases = dataset.cases ?? selected.cases;
+    const cases = reportedCases?.filter((item) =>
+      item.revision === undefined || item.revision === selectedRevision
+    );
+    if (!cases || cases.length === 0) {
+      throw new ActionInputError(
+        `No cases were returned for revision ${selectedRevision}; current drafts were not changed.`,
+      );
+    }
+    return {
+      status: "success",
+      message: `Loaded ${cases.length} cases from revision ${selectedRevision} as an editable copy.`,
+      cases,
+      revision: selectedRevision,
     };
   } catch (error) {
     return mutationError(error);
@@ -322,10 +371,10 @@ export async function lookupLatestCalibrationAction(
 ): Promise<ActionState> {
   try {
     const parsed = calibrationPinsSchema.safeParse({
-      grader_revision: readString(formData, "grader_revision"),
+      grader_revision: readRawString(formData, "grader_revision"),
       rubric_revision: readNumber(formData, "rubric_revision", "Rubric revision"),
-      baseline_prompt_revision: readString(formData, "baseline_prompt_revision"),
-      candidate_prompt_revision: readString(formData, "candidate_prompt_revision"),
+      baseline_prompt_revision: readRawString(formData, "baseline_prompt_revision"),
+      candidate_prompt_revision: readRawString(formData, "candidate_prompt_revision"),
     });
     if (!parsed.success) {
       throw new ActionInputError(calibrationValidationMessage(parsed.error));

@@ -17,6 +17,7 @@ vi.mock("@/lib/api", () => ({
   createFixture: vi.fn(),
   createReview: vi.fn(),
   getLatestCalibration: vi.fn(),
+  getDataset: vi.fn(),
 }));
 
 import { createEvaluationAction } from "@/lib/actions";
@@ -199,6 +200,61 @@ describe("evaluation adapter security validation", () => {
     const state = await submit(form);
     expect(state.status).toBe("success");
     expect(mocks.createEvaluation).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("arm pin security validation", () => {
+  beforeEach(() => {
+    mocks.createEvaluation.mockClear();
+  });
+
+  it.each(["app_revision", "prompt_revision", "model", "provider_revision"] as const)(
+    "rejects a credential-shaped %s before calling the API without echoing it",
+    async (field) => {
+      const form = validForm();
+      const credential = "sk-live-rawSecret123";
+      form.set(`baseline.${field}`, credential);
+
+      const state = await submit(form);
+
+      expect(state.status).toBe("error");
+      expect(state.message).toContain("Arm pin values");
+      expect(state.message).not.toContain(credential);
+      expect(mocks.createEvaluation).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects a route-unsafe evaluation dataset ID before calling the API", async () => {
+    const form = validForm();
+    form.set("dataset.id", "../dataset");
+
+    const state = await submit(form);
+
+    expect(state.status).toBe("error");
+    expect(state.message).toContain("Dataset ID");
+    expect(mocks.createEvaluation).not.toHaveBeenCalled();
+  });
+
+  it("rejects non-finite evaluation numbers before calling the API", async () => {
+    const form = validForm();
+    form.set("gate.tolerance_points", "1e400");
+
+    const state = await submit(form);
+
+    expect(state.status).toBe("error");
+    expect(mocks.createEvaluation).not.toHaveBeenCalled();
+  });
+
+  it("keeps ordinary model and sourceful prompt pins valid", async () => {
+    const form = validForm();
+    form.set("baseline.model", "model-v1");
+    form.set("baseline.prompt_revision", "sourceful-rag");
+
+    const state = await submit(form);
+
+    expect(state.status).toBe("success");
+    expect(submittedEvaluation().baseline.model).toBe("model-v1");
+    expect(submittedEvaluation().baseline.prompt_revision).toBe("sourceful-rag");
   });
 });
 

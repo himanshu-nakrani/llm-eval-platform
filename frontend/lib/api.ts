@@ -8,6 +8,7 @@ import {
   type WorkbenchIdentity,
 } from "@/lib/identity";
 import { getSession } from "@/lib/session";
+import { containsNonFiniteNumber } from "@/lib/json";
 import type {
   Calibration,
   CaseInput,
@@ -103,6 +104,7 @@ async function fetchWithApiKey<T>(
       method,
       headers,
       cache: "no-store",
+      redirect: "error",
     });
   } catch {
     throw new ApiError(
@@ -166,7 +168,15 @@ export async function verifyApiKey(apiKey: string): Promise<WorkbenchIdentity> {
   return workbenchIdentitySchema.parse(body);
 }
 
-function post<T>(path: string, body: unknown, idempotencyKey?: string): Promise<T> {
+async function post<T>(path: string, body: unknown, idempotencyKey?: string): Promise<T> {
+  if (containsNonFiniteNumber(body)) {
+    throw new ApiError(
+      0,
+      "invalid_request",
+      "The request must contain only finite JSON numbers.",
+      null,
+    );
+  }
   return apiFetch<T>(path, {
     method: "POST",
     body: JSON.stringify(body),
