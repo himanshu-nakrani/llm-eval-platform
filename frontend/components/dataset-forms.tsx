@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useEffect, useState } from "react";
 
 import {
   createDatasetAction,
@@ -136,6 +136,7 @@ export function RevisionEditor({
   const [drafts, setDrafts] = useState<CaseDraft[]>(() =>
     initialCases.length > 0 ? initialCases.map(draftFromCase) : [blankDraft()],
   );
+  const [dirty, setDirty] = useState(false);
   const [loadMessage, setLoadMessage] = useState<string>();
   const [loadFailed, setLoadFailed] = useState(false);
   const [loadPending, setLoadPending] = useState(false);
@@ -144,12 +145,18 @@ export function RevisionEditor({
     initialActionState,
   );
   useRefreshOnSuccess(state);
+  useEffect(() => {
+    if (state.status === "success") {
+      setDirty(false);
+    }
+  }, [state]);
 
   function updateDraft<K extends keyof CaseDraft>(
     index: number,
     field: K,
     value: CaseDraft[K],
   ) {
+    setDirty(true);
     setDrafts((current) =>
       current.map((draft, draftIndex) =>
         draftIndex === index ? { ...draft, [field]: value } : draft,
@@ -158,6 +165,11 @@ export function RevisionEditor({
   }
 
   async function loadRevision() {
+    if (dirty && !window.confirm(
+      `Replace unsaved case drafts with revision ${selectedRevision}? Your current edits will be lost.`,
+    )) {
+      return;
+    }
     setLoadPending(true);
     setLoadFailed(false);
     setLoadMessage(undefined);
@@ -165,6 +177,7 @@ export function RevisionEditor({
       const loaded = await loadDatasetRevisionAction(datasetId, selectedRevision);
       if (loaded.status === "success" && loaded.cases && loaded.cases.length > 0) {
         setDrafts(loaded.cases.map(draftFromCase));
+        setDirty(false);
         setLoadMessage(loaded.message);
       } else {
         setLoadFailed(true);
@@ -191,6 +204,12 @@ export function RevisionEditor({
         </div>
       </div>
 
+      {dirty ? (
+        <p className="notice notice-warning">
+          <strong>Unsaved case changes.</strong> Loading a revision will ask before replacing them.
+        </p>
+      ) : null}
+
       {revisions.length > 0 ? (
         <div className="revision-loader">
           <div className="field">
@@ -198,7 +217,7 @@ export function RevisionEditor({
             <select
               id="base-revision"
               value={selectedRevision}
-              disabled={loadPending}
+              disabled={pending || loadPending}
               onChange={(event) => setSelectedRevision(Number(event.target.value))}
             >
               {revisions.map((revision) => (
@@ -208,7 +227,7 @@ export function RevisionEditor({
               ))}
             </select>
           </div>
-          <button className="button button-secondary" type="button" onClick={loadRevision} disabled={loadPending}>
+          <button className="button button-secondary" type="button" onClick={loadRevision} disabled={pending || loadPending}>
             {loadPending ? "Loading revision…" : "Load as editable copy"}
           </button>
         </div>
@@ -222,14 +241,14 @@ export function RevisionEditor({
         </p>
       ) : null}
 
-      <form action={formAction} className="form-stack" aria-busy={pending}>
+      <form action={formAction} className="form-stack" aria-busy={pending || loadPending}>
         <input type="hidden" name="dataset_id" value={datasetId} />
         <input type="hidden" name="case_count" value={drafts.length} />
         {drafts.map((draft, index) => {
           const prefix = `cases.${index}`;
           const idPrefix = `case-${index}`;
           return (
-            <fieldset className="case-editor" key={idPrefix}>
+            <fieldset className="case-editor" key={idPrefix} disabled={pending || loadPending}>
               <legend>Case {index + 1}</legend>
               <div className="form-grid two-columns">
                 <div className="field">
@@ -343,8 +362,11 @@ export function RevisionEditor({
               <button
                 className="button button-quiet"
                 type="button"
-                onClick={() => setDrafts((current) => current.filter((_, draftIndex) => draftIndex !== index))}
-                disabled={drafts.length === 1}
+                onClick={() => {
+                  setDirty(true);
+                  setDrafts((current) => current.filter((_, draftIndex) => draftIndex !== index));
+                }}
+                disabled={pending || loadPending || drafts.length === 1}
               >
                 Remove case {index + 1}
               </button>
@@ -355,11 +377,15 @@ export function RevisionEditor({
           <button
             className="button button-secondary"
             type="button"
-            onClick={() => setDrafts((current) => [...current, blankDraft()])}
+            disabled={pending || loadPending}
+            onClick={() => {
+              setDirty(true);
+              setDrafts((current) => [...current, blankDraft()]);
+            }}
           >
             Add another case
           </button>
-          <button className="button button-primary" type="submit" disabled={pending}>
+          <button className="button button-primary" type="submit" disabled={pending || loadPending}>
             {pending ? "Creating revision…" : "Create immutable revision"}
           </button>
         </div>

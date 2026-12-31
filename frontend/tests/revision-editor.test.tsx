@@ -3,7 +3,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   createDatasetAction: vi.fn(),
@@ -15,13 +15,20 @@ const mocks = vi.hoisted(() => ({
 const hooks = vi.hoisted(() => ({
   values: [] as unknown[],
   cursor: 0,
+  effects: [] as Array<() => void>,
+  actionState: { status: "idle" },
 }));
+
+const confirmMock = vi.hoisted(() => vi.fn());
 
 vi.mock("react", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
-    useActionState: () => [{ status: "idle" }, vi.fn(), false],
+    useActionState: () => [hooks.actionState, vi.fn(), false],
+    useEffect: (effect: () => void) => {
+      hooks.effects.push(effect);
+    },
     useState: (initial: unknown) => {
       const index = hooks.cursor++;
       if (!(index in hooks.values)) {
@@ -99,6 +106,19 @@ function elementProps(element: TestElement | null): Record<string, any> {
   return element.props;
 }
 
+function editFirstCase(id: string): void {
+  const tree = renderEditor();
+  const input = findElement(tree, (element) => element.props.id === "case-0-id");
+  elementProps(input).onChange({ target: { value: id } });
+}
+
+function unsavedWarning(): TestElement | null {
+  return findElement(
+    renderEditor(),
+    (element) => element.props.className === "notice notice-warning",
+  );
+}
+
 function currentDrafts(): Array<{ id: string; inputText: string }> {
   const drafts = hooks.values.find((value) =>
     Array.isArray(value) && value.every((item) =>
@@ -125,7 +145,15 @@ describe("RevisionEditor server-backed historical copies", () => {
   beforeEach(() => {
     hooks.values = [];
     hooks.cursor = 0;
+    hooks.effects = [];
+    hooks.actionState = { status: "idle" };
     vi.clearAllMocks();
+    confirmMock.mockReturnValue(true);
+    vi.stubGlobal("window", { confirm: confirmMock });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it("starts with r2 drafts and loads disjoint r1 cases from the server", async () => {
@@ -143,9 +171,7 @@ describe("RevisionEditor server-backed historical copies", () => {
   });
 
   it("preserves current edited drafts when the historical fetch fails", async () => {
-    const tree = renderEditor();
-    const idInput = findElement(tree, (element) => element.props.id === "case-0-id");
-    elementProps(idInput).onChange({ target: { value: "draft-to-keep" } });
+    editFirstCase("draft-to-keep");
     mocks.loadDatasetRevisionAction.mockResolvedValue({
       status: "error",
       message: "Historical revision is unavailable.",
@@ -155,6 +181,45 @@ describe("RevisionEditor server-backed historical copies", () => {
 
     expect(mocks.loadDatasetRevisionAction).toHaveBeenCalledWith("dataset", 1);
     expect(currentDrafts().map((draft) => draft.id)).toEqual(["draft-to-keep"]);
+    expect(unsavedWarning()).not.toBeNull();
+  });
+
+  it("keeps edited drafts and skips the fetch when replacement is cancelled", async () => {
+    editFirstCase("draft-to-keep");
+    confirmMock.mockReturnValue(false);
+
+    await chooseRevisionAndLoad(1);
+
+    expect(confirmMock).toHaveBeenCalledWith(expect.stringContaining("revision 1"));
+    expect(mocks.loadDatasetRevisionAction).not.toHaveBeenCalled();
+    expect(currentDrafts().map((draft) => draft.id)).toEqual(["draft-to-keep"]);
+    expect(unsavedWarning()).not.toBeNull();
+  });
+
+  it("replaces edited drafts only after confirmation and clears the dirty state", async () => {
+    editFirstCase("draft-to-replace");
+    mocks.loadDatasetRevisionAction.mockResolvedValue({
+      status: "success",
+      message: "Loaded 1 case from revision 1.",
+      cases: [caseRecord("historical-case", 1)],
+    });
+
+    await chooseRevisionAndLoad(1);
+
+    expect(confirmMock).toHaveBeenCalledWith(expect.stringContaining("revision 1"));
+    expect(currentDrafts().map((draft) => draft.id)).toEqual(["historical-case"]);
+    expect(unsavedWarning()).toBeNull();
+  });
+
+  it("clears the dirty state only after a successful save", () => {
+    editFirstCase("draft-to-save");
+    expect(unsavedWarning()).not.toBeNull();
+
+    hooks.actionState = { status: "success" };
+    renderEditor();
+    hooks.effects.forEach((effect) => effect());
+
+    expect(unsavedWarning()).toBeNull();
   });
 });
 
