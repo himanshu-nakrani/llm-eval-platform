@@ -378,6 +378,7 @@ code {
 .section-heading h3,
 .section-heading p {
   margin-bottom: 0.35rem;
+  overflow-wrap: anywhere;
 }
 
 .section-space {
@@ -1278,6 +1279,7 @@ progress {
 
   .page-header,
   .section-heading {
+    align-items: stretch;
     flex-direction: column;
   }
 
