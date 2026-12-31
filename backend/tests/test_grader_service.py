@@ -276,6 +276,240 @@ def test_timeout_is_configurable_and_missing_configuration_fails_closed(
     assert len(captured) == 1
 
 
+def test_missing_score_label_fails_closed_only_for_the_missing_arm() -> None:
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        captured["payload"] = payload
+        scores = {}
+        for label, output in payload["outputs"].items():
+            if label == "A":
+                continue
+            scores[label] = {
+                "value": 1,
+                "evidence": {"span_ids": [output["spans"][0]["span_id"]]},
+            }
+        return httpx.Response(200, json={"scores": scores})
+
+    result = _grade(httpx.MockTransport(handler))
+    payload = captured["payload"]
+    missing_arm = (
+        "baseline"
+        if payload["outputs"]["A"]["output"] == "baseline answer"
+        else "candidate"
+    )
+    other_arm = "candidate" if missing_arm == "baseline" else "baseline"
+
+    assert result[missing_arm] == {
+        "value": None,
+        "status": "needs_review",
+        "evidence": {"reason": "invalid_response"},
+    }
+    assert result[other_arm]["status"] == "complete"
+
+
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [("needs_review", "provider_needs_review"), ("unknown", "invalid_response")],
+)
+def test_score_status_is_mapped_without_passing(status: str, reason: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={
+                "scores": {
+                    label: {
+                        "value": 1,
+                        "status": status,
+                        "evidence": {
+                            "span_ids": [output["spans"][0]["span_id"]]
+                        },
+                    }
+                    for label, output in payload["outputs"].items()
+                }
+            },
+        )
+
+    result = _grade(httpx.MockTransport(handler))
+
+    assert all(
+        arm["value"] is None
+        and arm["status"] == "needs_review"
+        and arm["evidence"] == {"reason": reason}
+        for arm in result.values()
+    )
+
+
+def test_string_and_mapping_evidence_lists_are_accepted() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        scores = {}
+        for label, output in payload["outputs"].items():
+            span_id = output["spans"][0]["span_id"]
+            scores[label] = {
+                "value": 1,
+                "evidence": [span_id] if label == "A" else [{"span_id": span_id}],
+            }
+        return httpx.Response(200, json={"scores": scores})
+
+    result = _grade(httpx.MockTransport(handler))
+
+    assert all(arm["status"] == "complete" for arm in result.values())
+    assert {
+        arm: result[arm]["evidence"]["span_ids"]
+        for arm in ("baseline", "candidate")
+    } == {
+        "baseline": ["span-baseline"],
+        "candidate": ["span-candidate"],
+    }
+
+
+def test_mixed_evidence_list_is_rejected_without_passed_scores() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={
+                "scores": {
+                    label: {
+                        "value": 1,
+                        "evidence": [
+                            {"span_id": output["spans"][0]["span_id"]},
+                            7,
+                        ],
+                    }
+                    for label, output in payload["outputs"].items()
+                }
+            },
+        )
+
+    result = _grade(httpx.MockTransport(handler))
+
+    assert all(
+        arm["value"] is None
+        and arm["status"] == "needs_review"
+        and arm["evidence"] == {"reason": "missing_evidence"}
+        for arm in result.values()
+    )
+
+
+@pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf")])
+def test_invalid_timeout_never_reaches_the_gateway(timeout: float) -> None:
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return _successful_handler(request)
+
+    result = _grade(httpx.MockTransport(handler), timeout=timeout)
+
+    assert calls == []
+    assert all(
+        arm["status"] == "needs_review"
+        and arm["evidence"] == {"reason": "invalid_grader_configuration"}
+        for arm in result.values()
+    )
+
+
+def test_invalid_gateway_url_fails_closed_without_transport(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return _successful_handler(request)
+
+    monkeypatch.setenv("LLM_GATEWAY_URL", "http://[::1")
+    result = _grade(httpx.MockTransport(handler))
+
+    assert calls == []
+    assert all(
+        arm["value"] is None
+        and arm["status"] == "needs_review"
+        and arm["evidence"] == {"reason": "invalid_grader_configuration"}
+        for arm in result.values()
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("tenant_id", ""),
+        ("grader_revision", ""),
+        ("run_id", ""),
+        ("id", ""),
+        ("rubric_revision", True),
+        ("rubric_revision", -1),
+    ],
+)
+def test_invalid_request_pins_never_reach_the_gateway(field: str, value: Any) -> None:
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return _successful_handler(request)
+
+    baseline, candidate = _outputs()
+    case = {
+        "run_id": "run-1",
+        "id": "case-1",
+        "input": {"question": "Question?"},
+        "expected": {},
+        "permitted_refs": [],
+        "rubric_revision": 7,
+    }
+    arguments = {
+        "tenant_id": "tenant-a",
+        "grader_revision": "grader-v3",
+        "rubric_revision": 7,
+    }
+    if field in {"tenant_id", "grader_revision"}:
+        arguments[field] = value
+    else:
+        case[field] = value
+    if field == "rubric_revision":
+        arguments["rubric_revision"] = value
+
+    result = grade_pair(
+        **arguments,
+        case=case,
+        baseline_output=baseline,
+        candidate_output=candidate,
+        transport=httpx.MockTransport(handler),
+    )
+
+    assert calls == []
+    assert all(
+        arm["status"] == "needs_review"
+        and arm["evidence"] == {"reason": "invalid_grader_request"}
+        for arm in result.values()
+    )
+
+
+def test_http_failure_is_not_retried_and_response_body_is_not_leaked() -> None:
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(503, json={"detail": "sensitive-provider-body"})
+
+    result = _grade(httpx.MockTransport(handler))
+
+    assert len(calls) == 1
+    assert all(
+        arm["status"] == "needs_review"
+        and arm["evidence"] == {
+            "reason": "provider_http_error",
+            "status_code": 503,
+        }
+        for arm in result.values()
+    )
+    assert "sensitive-provider-body" not in json.dumps(result)
+
+
 def test_case_object_supplies_identity_and_rubric_pin() -> None:
     captured = []
 
