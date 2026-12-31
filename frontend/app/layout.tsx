@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
 
+import { MainNavigation } from "@/components/main-navigation";
 import { logoutAction } from "@/lib/auth-actions";
 import { getSession } from "@/lib/session";
 
@@ -14,16 +15,6 @@ export const metadata: Metadata = {
   },
   description: "Private trace, dataset, paired evaluation, and adjudication workbench.",
 };
-
-const navigation = [
-  { href: "/", label: "Overview" },
-  { href: "/traces", label: "Traces" },
-  { href: "/datasets", label: "Datasets" },
-  { href: "/evaluations", label: "Evaluations" },
-  { href: "/retention", label: "Retention" },
-  { href: "/reviews", label: "Reviews" },
-  { href: "/calibrations", label: "Calibrations" },
-];
 
 export default async function RootLayout({
   children,
@@ -41,15 +32,13 @@ export default async function RootLayout({
               <span>Release Evidence</span>
             </Link>
             <div className="header-menu">
-              <nav className="main-nav" aria-label="Primary navigation">
-                {navigation.map((item) => <Link key={item.href} href={item.href}>{item.label}</Link>)}
-              </nav>
+              <MainNavigation />
               <div className="auth-controls">
                 {session ? (
                   <>
                     <span className="auth-identity">
                       <span>Signed in as</span>
-                      <strong>{session.identity.reviewer_id}</strong>
+                      <strong title={session.identity.reviewer_id}>{session.identity.reviewer_id}</strong>
                       <span>{session.identity.tenant_id}</span>
                     </span>
                     <form action={logoutAction}>
@@ -63,7 +52,7 @@ export default async function RootLayout({
             </div>
           </div>
         </header>
-        <main id="main-content" className="site-main">{children}</main>
+        <main id="main-content" className="site-main" tabIndex={-1}>{children}</main>
         <footer className="site-footer">
           <p>Private release evidence · API credentials remain on the server.</p>
         </footer>

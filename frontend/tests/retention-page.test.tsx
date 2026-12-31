@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
+vi.mock("next/navigation", () => ({ usePathname: () => "/retention" }));
 vi.mock("@/lib/api", () => ({ getRetentionTombstones: mocks.getRetentionTombstones }));
 vi.mock("@/lib/session", () => ({ getSession: mocks.getSession }));
 vi.mock("@/lib/retention-actions", () => ({ purgeRetentionAction: vi.fn() }));
@@ -106,6 +107,6 @@ describe("retention page", () => {
     const html = renderToStaticMarkup(await RootLayout({ children: <div>Content</div> }));
 
     expect(html).toContain('aria-label="Primary navigation"');
-    expect(html).toMatch(/<a href="\/retention">Retention<\/a>/);
+    expect(html).toMatch(/<a(?=[^>]*aria-current="page")(?=[^>]*href="\/retention")[^>]*>Retention<\/a>/);
   });
 });
