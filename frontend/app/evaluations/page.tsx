@@ -1,20 +1,25 @@
 import type { Metadata } from "next";
 
-import { EvaluationTable } from "@/components/evaluation-table";
 import { EvaluationForm } from "@/components/evaluation-form";
+import { EvaluationHistory, parseEvaluationFilters } from "@/components/evaluation-history";
 import { EmptyState, ErrorNotice, PageHeader } from "@/components/ui";
 import { getDatasets, getEvaluations } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Evaluations" };
 
-export default async function EvaluationsPage() {
+export default async function EvaluationsPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const [evaluationsResult, datasetsResult] = await Promise.allSettled([
     getEvaluations(),
     getDatasets(),
   ]);
   const evaluations = evaluationsResult.status === "fulfilled" ? evaluationsResult.value.evaluations : [];
   const datasets = datasetsResult.status === "fulfilled" ? datasetsResult.value.datasets : [];
+  const filters = parseEvaluationFilters(await searchParams);
 
   return (
     <div className="page-stack">
@@ -25,7 +30,7 @@ export default async function EvaluationsPage() {
           <ErrorNotice error={evaluationsResult.reason} title="Evaluations could not be loaded" />
         ) : evaluations.length === 0 ? (
           <EmptyState title="No evaluation runs reported">The API returned no runs. Queue a frozen comparison below; no outcome is assumed.</EmptyState>
-        ) : <EvaluationTable evaluations={evaluations} />}
+        ) : <EvaluationHistory evaluations={evaluations} filters={filters} />}
       </section>
       {datasetsResult.status === "rejected" ? (
         <ErrorNotice error={datasetsResult.reason} title="Dataset pins could not be loaded" />
