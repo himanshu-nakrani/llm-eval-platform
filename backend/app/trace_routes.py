@@ -186,6 +186,8 @@ async def create_trace_batch(
             payload.spans,
             clock=_request_clock(request),
             partial_after_seconds=settings.trace_partial_after_seconds,
+            payload_ttl_days=settings.payload_ttl_days,
+            trace_ttl_days=settings.trace_ttl_days,
         )
         response = result.as_dict()
         transaction.complete(response, status_code=202)

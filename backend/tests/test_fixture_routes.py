@@ -133,6 +133,18 @@ def test_post_sanitizes_before_persistence_and_sets_seven_day_ttl(
     assert "person@example.com" not in response.text
 
 
+def test_post_uses_the_configured_payload_ttl(
+    fixture_env: tuple[TestClient, _FakeSession], settings: Settings
+) -> None:
+    settings.payload_ttl_days = 3
+    client, session = fixture_env
+    response = _post(client, _body({"message": "ttl"}))
+
+    assert response.status_code == 201
+    assert session.fixture is not None
+    assert session.fixture.expires_at - session.fixture.created_at == timedelta(days=3)
+
+
 def test_unapproved_or_unredacted_content_is_rejected_before_any_write(
     fixture_env: tuple[TestClient, _FakeSession],
 ) -> None:

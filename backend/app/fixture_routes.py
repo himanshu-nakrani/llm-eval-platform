@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool
 from sqlalchemy.orm import Session
 
 from app.auth import Identity, require_roles
+from app.config import Settings, get_settings
 from app.database import get_db
 from app.errors import APIError
 from app.fixture_service import FixtureStoreResult, get_fixture, store_fixture
@@ -73,6 +74,7 @@ async def create_fixture(
     payload: FixtureCreateRequest,
     session: Session = Depends(get_db),
     identity: Identity = Depends(require_roles("reviewer")),
+    settings: Settings = Depends(get_settings),
     idempotency_key: str = Depends(require_idempotency_key),
 ) -> JSONResponse:
     _validate_create(payload)
@@ -105,6 +107,7 @@ async def create_fixture(
             payload.content,
             payload_approved=payload.payload_approved,
             redaction_state=payload.redaction_state,
+            payload_ttl_days=settings.payload_ttl_days,
         )
         response = _create_response(result)
         transaction.complete(response, status_code=201)

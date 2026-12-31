@@ -16,6 +16,7 @@ from app.evaluation_routes import router as evaluation_router
 from app.evaluation_service import resume_incomplete_runs
 from app.fixture_routes import router as fixture_router
 from app.identity_routes import router as identity_router
+from app.retention_routes import router as retention_router
 from app.review_routes import router as review_router
 from app.trace_routes import router as trace_router
 
@@ -42,7 +43,10 @@ def create_app(
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         try:
             if should_recover:
-                resume_incomplete_runs(engine=get_or_create_engine())
+                resume_incomplete_runs(
+                    engine=get_or_create_engine(),
+                    payload_ttl_days=resolved_settings.payload_ttl_days,
+                )
             yield
         finally:
             if engine is not None:
@@ -76,6 +80,7 @@ def create_app(
         fixture_router,
         dataset_router,
         evaluation_router,
+        retention_router,
         review_router,
         calibration_router,
     ):

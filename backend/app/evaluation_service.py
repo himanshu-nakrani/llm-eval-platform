@@ -22,16 +22,20 @@ from app.checks import CRITICAL_RULES, run_deterministic_checks
 from app.calibration_service import latest_calibration
 from app.database import get_engine
 from app.errors import APIError
-from app.fixture_service import get_fixture, store_fixture
+from app.fixture_service import FIXTURE_TTL_DAYS, get_fixture, store_fixture
 from app.idempotency import canonical_request_hash
 from app.models import (
     CaseExecution,
     CaseVersion,
+    Dataset,
     Decision,
     EvalRun,
     DatasetRevision,
+    Fixture,
+    RetentionTombstone,
     Review,
     Score,
+    Trace,
 )
 from app.privacy import contains_sensitive_text
 from app.statistics import (
@@ -62,6 +66,19 @@ class FixtureAdapter(ContractModel):
 
 _FIXTURE_REF_PATTERN = re.compile(r"sha256:[0-9a-f]{64}")
 _SAFE_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$")
+
+
+def _safe_arm_pin_text(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(value.strip())
+        and not contains_sensitive_text(value)
+        and all(ord(character) >= 32 and ord(character) != 127 for character in value)
+    )
+
+
+def _public_arm_pin_text(value: Any) -> str:
+    return value if _safe_arm_pin_text(value) else "[REDACTED]"
 
 
 def _parse_http_adapter_url(value: str):
@@ -134,6 +151,15 @@ class ArmPin(ContractModel):
     tool_fixtures: dict[str, str] | None = None
     adapter: Annotated[FixtureAdapter | HTTPAdapter, Field(discriminator="type")]
     payload_approval: PayloadApproval | None = None
+
+    @field_validator(
+        "app_revision", "prompt_revision", "model", "provider_revision", mode="before"
+    )
+    @classmethod
+    def validate_metadata_text(cls, value: Any) -> Any:
+        if not _safe_arm_pin_text(value):
+            raise ValueError("Arm pin values must be nonblank and free of credentials or control characters")
+        return value
 
     @field_validator("tool_fixtures")
     @classmethod
@@ -471,7 +497,7 @@ def _public_pin(pin: Mapping[str, Any]) -> dict[str, Any]:
     """Serialize only the shared ArmPin fields and governed adapter refs."""
 
     result = {
-        key: pin.get(key)
+        key: _public_arm_pin_text(pin.get(key))
         for key in ("app_revision", "prompt_revision", "model", "provider_revision")
         if key in pin
     }
@@ -585,13 +611,20 @@ def create_evaluation_run(
         )
     except ValidationError:
         raise APIError(422, "validation_error", "Request validation failed") from None
+    dataset = session.scalar(
+        select(Dataset)
+        .where(Dataset.tenant_id == tenant_id, Dataset.id == payload.dataset.id)
+        .with_for_update()
+    )
     revision = session.scalar(
-        select(DatasetRevision).where(
+        select(DatasetRevision)
+        .where(
             DatasetRevision.tenant_id == tenant_id,
             DatasetRevision.dataset_id == payload.dataset.id,
             DatasetRevision.revision == payload.dataset.revision,
         )
-    )
+        .with_for_update()
+    ) if dataset is not None else None
     if revision is None:
         raise _invalid_pin()
 
@@ -609,10 +642,79 @@ def create_evaluation_run(
     fixture_refs = {
         case.fixture_ref for case in cases if case.fixture_ref is not None
     }
+    source_trace_ids = {
+        case.source_trace_id for case in cases if case.source_trace_id is not None
+    }
     for arm in (payload.baseline, payload.candidate):
         if arm.adapter.type == "fixture":
             fixture_refs.add(arm.adapter.ref)
         fixture_refs.update(_tool_fixture_refs(arm.tool_fixtures))
+    trace_rows = {}
+    if source_trace_ids:
+        if any(
+            not isinstance(trace_id, str)
+            or _SAFE_IDENTIFIER.fullmatch(trace_id) is None
+            or len(trace_id) > 128
+            for trace_id in source_trace_ids
+        ):
+            raise _invalid_pin()
+        trace_rows = {
+            row.trace_id: row
+            for row in session.scalars(
+                select(Trace)
+                .where(
+                    Trace.tenant_id == tenant_id,
+                    Trace.trace_id.in_(source_trace_ids),
+                )
+                .order_by(Trace.trace_id)
+                .with_for_update()
+            ).all()
+        }
+        purged_trace = session.scalar(
+            select(RetentionTombstone.resource_id).where(
+                RetentionTombstone.tenant_id == tenant_id,
+                RetentionTombstone.resource_type == "trace",
+                RetentionTombstone.resource_id.in_(source_trace_ids),
+            )
+        )
+        current_time = _now()
+        if purged_trace is not None or any(
+            trace_id not in trace_rows
+            or (
+                trace_rows[trace_id].expires_at.replace(tzinfo=timezone.utc)
+                if trace_rows[trace_id].expires_at.tzinfo is None
+                else trace_rows[trace_id].expires_at
+            ) <= current_time
+            for trace_id in source_trace_ids
+        ):
+            raise APIError(
+                409,
+                "retention_evidence_unavailable",
+                "A frozen source trace is no longer replayable",
+            )
+    if fixture_refs:
+        session.scalars(
+            select(Fixture)
+            .where(
+                Fixture.tenant_id == tenant_id,
+                Fixture.ref.in_(fixture_refs),
+            )
+            .order_by(Fixture.ref)
+            .with_for_update()
+        ).all()
+        purged_fixture = session.scalar(
+            select(RetentionTombstone.resource_id).where(
+                RetentionTombstone.tenant_id == tenant_id,
+                RetentionTombstone.resource_type == "fixture",
+                RetentionTombstone.resource_id.in_(fixture_refs),
+            )
+        )
+        if purged_fixture is not None:
+            raise APIError(
+                409,
+                "retention_evidence_unavailable",
+                "A frozen fixture is no longer replayable",
+            )
     for ref in sorted(fixture_refs):
         # This lookup enforces ownership, explicit approval/redaction, and
         # retention for adapter, case, and tool fixture pins alike.
@@ -788,6 +890,8 @@ def _produce_output(
     case: CaseVersion,
     arm_name: str,
 ) -> tuple[ArmOutput | None, str | None]:
+    if run.non_replayable:
+        return None, "missing_output"
     pin = _arm_for_run(run, arm_name)
     adapter = pin.get("adapter") or {}
     adapter_type = adapter.get("type")
@@ -994,6 +1098,7 @@ def _save_produced_output(
     execution: CaseExecution,
     output: ArmOutput | None,
     error: str | None,
+    payload_ttl_days: int = FIXTURE_TTL_DAYS,
 ) -> None:
     with session.begin_nested():
         current = session.scalar(
@@ -1074,6 +1179,7 @@ def _save_produced_output(
                             },
                             payload_approved=True,
                             redaction_state="redacted",
+                            payload_ttl_days=payload_ttl_days,
                         )
                     except APIError:
                         current.output = None
@@ -1280,7 +1386,7 @@ def _grade_model_pairs(session: Session, *, tenant_id: str, run_id: str) -> None
             select(EvalRun).where(EvalRun.tenant_id == tenant_id, EvalRun.id == run_id)
         )
         cases = _frozen_cases(session, run, executions) if run is not None else []
-    if run is None:
+    if run is None or run.non_replayable:
         return
     if not any(_model_checks_required(case) for case in cases):
         return
@@ -1305,6 +1411,8 @@ def _grade_model_pairs(session: Session, *, tenant_id: str, run_id: str) -> None
             )
             if locked_run is None:
                 return
+            if locked_run.non_replayable:
+                continue
             locked_pair = {
                 arm: session.scalar(
                     _execution_statement(
@@ -1469,13 +1577,26 @@ def _refresh_run_and_finalize(session: Session, *, tenant_id: str, run_id: str) 
             completed += 1
     run.completed_cases = completed
     pending = any(row.state in {"queued", "running"} for row in executions)
-    if not pending:
+    if run.non_replayable:
+        # Retention is a hard execution barrier.  Terminal evidence and any
+        # existing Decision remain untouched, but no pending arm can run later.
+        for execution in executions:
+            if execution.state in {"queued", "running"}:
+                execution.state = "failed"
+                execution.output = None
+                execution.provider_error = "provider_error"
+                execution.completed_at = execution.completed_at or _now()
+        pending = False
+    if run.non_replayable:
+        run.state = "failed"
+        run.completed_at = run.completed_at or _now()
+    elif not pending:
         run.state = "complete"
         run.completed_at = run.completed_at or _now()
     else:
         run.state = "running"
     session.flush()
-    if run.state == "complete":
+    if run.state == "complete" or run.non_replayable:
         # Building the report in this same transaction makes Decision creation
         # atomic with the final run state.  Existing decisions are never
         # updated, including when a worker is retried.
@@ -1483,7 +1604,11 @@ def _refresh_run_and_finalize(session: Session, *, tenant_id: str, run_id: str) 
 
 
 def execute_run(
-    tenant_id: str, run_id: str, *, engine: Engine | None = None
+    tenant_id: str,
+    run_id: str,
+    *,
+    engine: Engine | None = None,
+    payload_ttl_days: int = FIXTURE_TTL_DAYS,
 ) -> dict[str, Any] | None:
     """Execute/resume one run using a new Session.
 
@@ -1498,12 +1623,22 @@ def execute_run(
     with Session(resolved_engine, expire_on_commit=False) as session:
         with session.begin():
             run = session.scalar(
-                select(EvalRun).where(
-                    EvalRun.tenant_id == tenant_id, EvalRun.id == run_id
-                )
+                select(EvalRun)
+                .where(EvalRun.tenant_id == tenant_id, EvalRun.id == run_id)
+                .with_for_update()
             )
             if run is None:
                 raise APIError(404, "not_found", "Resource not found")
+            if run.non_replayable:
+                stored = session.scalar(
+                    select(Decision).where(
+                        Decision.tenant_id == tenant_id, Decision.run_id == run_id
+                    )
+                )
+                if stored is not None:
+                    return get_evaluation_decision(session, tenant_id, run_id)
+                _refresh_run_and_finalize(session, tenant_id=tenant_id, run_id=run_id)
+                return get_evaluation_decision(session, tenant_id, run_id)
             if run.state == "complete" and not _run_model_scores_pending(session, run):
                 # Execute/recover is the only path that may create a missing
                 # terminal Decision.  Read-side report functions never do.
@@ -1522,28 +1657,39 @@ def execute_run(
         ]
         for case_id, case_revision, arm_name, attempt in work:
             with session.begin():
+                # Run before execution matches purge's lock hierarchy.  The run
+                # lock remains held through adapter and output persistence.
+                current_run = session.scalar(
+                    select(EvalRun)
+                    .where(EvalRun.tenant_id == tenant_id, EvalRun.id == run_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+                if current_run is None:
+                    continue
                 execution = session.scalar(
                     _execution_statement(
                         tenant_id, run_id, case_id, arm_name, attempt
                     )
                     .with_for_update()
-                    # The manifest read populated this identity before another
-                    # worker committed.  Refresh after the lock wait so a stale
-                    # queued/running state cannot trigger a second adapter call.
+                    # Refresh after the lock wait so a stale queued/running
+                    # state cannot trigger a second adapter call.
                     .execution_options(populate_existing=True)
                 )
                 if execution is None or execution.state in {"complete", "failed"}:
                     continue
-                current_run = session.scalar(
-                    select(EvalRun).where(
-                        EvalRun.tenant_id == tenant_id, EvalRun.id == run_id
-                    )
-                )
                 case = _case_for_execution(session, execution)
-                if current_run is None or case is None:
+                if case is None:
                     execution.state = "failed"
                     execution.provider_error = None
                     execution.completed_at = _now()
+                    session.flush()
+                    continue
+                if current_run.non_replayable:
+                    execution.state = "failed"
+                    execution.output = None
+                    execution.provider_error = "provider_error"
+                    execution.completed_at = execution.completed_at or _now()
                     session.flush()
                     continue
                 expected_hash = _execution_request_hash(
@@ -1605,6 +1751,7 @@ def execute_run(
                     execution=execution,
                     output=output,
                     error=error,
+                    payload_ttl_days=payload_ttl_days,
                 )
 
         _grade_model_pairs(session, tenant_id=tenant_id, run_id=run_id)
@@ -1613,7 +1760,11 @@ def execute_run(
         return get_evaluation_decision(session, tenant_id, run_id)
 
 
-def resume_incomplete_runs(*, engine: Engine | None = None) -> list[str]:
+def resume_incomplete_runs(
+    *,
+    engine: Engine | None = None,
+    payload_ttl_days: int = FIXTURE_TTL_DAYS,
+) -> list[str]:
     """Resume unfinished runs, including runs missing only model scores."""
 
     resolved_engine = engine if engine is not None else get_engine()
@@ -1622,7 +1773,8 @@ def resume_incomplete_runs(*, engine: Engine | None = None) -> list[str]:
             runs = list(
                 session.scalars(
                     select(EvalRun).where(
-                        EvalRun.state.in_(["queued", "running", "complete"])
+                        EvalRun.state.in_(["queued", "running", "complete"]),
+                        EvalRun.non_replayable.is_(False),
                     )
                 ).all()
             )
@@ -1643,7 +1795,12 @@ def resume_incomplete_runs(*, engine: Engine | None = None) -> list[str]:
                 )
             ]
     for tenant_id, run_id in targets:
-        execute_run(tenant_id, run_id, engine=resolved_engine)
+        execute_run(
+            tenant_id,
+            run_id,
+            engine=resolved_engine,
+            payload_ttl_days=payload_ttl_days,
+        )
     return [run_id for _, run_id in targets]
 
 
@@ -2189,6 +2346,7 @@ def _build_report(
     metrics = {
         "run_id": run.id,
         "state": run.state,
+        "non_replayable": bool(run.non_replayable),
         "identifiers_withheld": any(
             execution.identifiers_withheld for execution in executions
         ) or any(
@@ -2358,6 +2516,20 @@ def _build_report(
             )
         )
 
+    if run.non_replayable:
+        rules.append(
+            _new_failed_rule(
+                "retention_evidence_purged",
+                threshold=0,
+                observed=1,
+                denominator=expected,
+                slice_name="retention",
+                arm="both",
+                examples=[],
+                critical=True,
+            )
+        )
+
     critical_count = sum(1 for rule in rules if rule.get("critical"))
     # Missing/incomplete mandatory rules are critical by construction.  Any
     # critical rule vetoes every aggregate and interval consideration.
@@ -2507,6 +2679,7 @@ def list_evaluations(session: Session, tenant_id: str) -> dict[str, Any]:
             {
                 "run_id": run.id,
                 "state": run.state,
+                "non_replayable": bool(run.non_replayable),
                 "dataset": {"id": run.dataset_id, "revision": run.dataset_revision},
                 "dataset_id": run.dataset_id,
                 "dataset_revision": run.dataset_revision,

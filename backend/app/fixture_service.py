@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import Identity
 from app.errors import APIError
-from app.models import Fixture
+from app.models import Fixture, RetentionTombstone
 from app.privacy import SanitizationResult, sanitize_sensitive_data
 
 FIXTURE_TTL_DAYS = 7
@@ -231,6 +231,18 @@ def _resolve_owner(
     return tenant_id, reviewer_id or ""
 
 
+def _ensure_not_purged(session: Session, tenant_id: str, ref: str) -> None:
+    tombstone = session.scalar(
+        select(RetentionTombstone.tenant_id).where(
+            RetentionTombstone.tenant_id == tenant_id,
+            RetentionTombstone.resource_type == "fixture",
+            RetentionTombstone.resource_id == ref,
+        )
+    )
+    if tombstone is not None:
+        raise APIError(409, "fixture_purged", "Fixture has been purged")
+
+
 def store_fixture(
     session: Session,
     identity: Identity | None = None,
@@ -241,6 +253,7 @@ def store_fixture(
     tenant_id: str | None = None,
     reviewer_id: str | None = None,
     now: datetime | None = None,
+    payload_ttl_days: int = FIXTURE_TTL_DAYS,
 ) -> FixtureStoreResult:
     """Sanitize and get-or-create a fixture in the caller's transaction.
 
@@ -252,6 +265,12 @@ def store_fixture(
     idempotency transaction used by the route.
     """
 
+    if (
+        isinstance(payload_ttl_days, bool)
+        or not isinstance(payload_ttl_days, int)
+        or payload_ttl_days <= 0
+    ):
+        raise ValueError("payload_ttl_days must be a positive integer")
     _validate_governance(payload_approved, redaction_state)
     tenant_id, reviewer_id = _resolve_owner(
         identity, tenant_id, reviewer_id, creating=True
@@ -276,12 +295,14 @@ def store_fixture(
         Fixture.tenant_id == tenant_id,
         Fixture.ref == ref,
     )
-    existing = session.scalar(statement)
+    existing = session.scalar(statement.with_for_update())
     if existing is not None:
         if existing.tenant_id != tenant_id:
             raise APIError(404, "not_found", "Resource not found")
+        _ensure_not_purged(session, tenant_id, ref)
         return _existing_result(existing, canonical, sanitization, created_at)
 
+    _ensure_not_purged(session, tenant_id, ref)
     fixture = Fixture(
         tenant_id=tenant_id,
         ref=ref,
@@ -290,7 +311,7 @@ def store_fixture(
         redaction_state="redacted",
         created_by=reviewer_id,
         created_at=created_at,
-        expires_at=created_at + FIXTURE_TTL,
+        expires_at=created_at + timedelta(days=payload_ttl_days),
     )
     try:
         # A savepoint lets a concurrent creator of the same address be
@@ -300,11 +321,13 @@ def store_fixture(
             session.add(fixture)
             session.flush()
     except IntegrityError:
-        existing = session.scalar(statement)
+        existing = session.scalar(statement.with_for_update())
         if existing is None:
+            _ensure_not_purged(session, tenant_id, ref)
             raise
         if existing.tenant_id != tenant_id:
             raise APIError(404, "not_found", "Resource not found") from None
+        _ensure_not_purged(session, tenant_id, ref)
         return _existing_result(existing, canonical, sanitization, created_at)
 
     return FixtureStoreResult(fixture=fixture, sanitization=sanitization)

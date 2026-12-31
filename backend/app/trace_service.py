@@ -17,8 +17,8 @@ from sqlalchemy.orm import Session
 
 from app.auth import Identity
 from app.errors import APIError
-from app.fixture_service import get_fixture, store_fixture
-from app.models import Span, Trace
+from app.fixture_service import FIXTURE_TTL_DAYS, get_fixture, store_fixture
+from app.models import RetentionTombstone, Span, Trace
 from app.privacy import contains_sensitive_text, sanitize_sensitive_data
 
 ALLOWED_ATTRIBUTES = frozenset(
@@ -36,6 +36,7 @@ ALLOWED_ATTRIBUTES = frozenset(
 )
 MAX_BATCH_SPANS = 1_000
 DEFAULT_PARTIAL_AFTER_SECONDS = 120
+DEFAULT_TRACE_TTL_DAYS = 30
 _INSERT_CHUNK_SIZE = 500
 _OPAQUE_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]*")
 _ROUTE_FORBIDDEN = re.compile(r"[\s?#\x00-\x1f\x7f-\x9f]")
@@ -147,6 +148,10 @@ def _is_opaque_slug(value: Any, max_length: int) -> bool:
         and _OPAQUE_SLUG.fullmatch(value) is not None
         and not contains_sensitive_text(value)
     )
+
+
+def _trace_expired(trace: Trace, now: datetime) -> bool:
+    return _as_utc(trace.expires_at) <= _as_utc(now)
 
 
 def _is_route_path(value: Any) -> bool:
@@ -437,6 +442,8 @@ def ingest_trace_batch(
     *,
     clock: Clock = utc_now,
     partial_after_seconds: int = DEFAULT_PARTIAL_AFTER_SECONDS,
+    payload_ttl_days: int = FIXTURE_TTL_DAYS,
+    trace_ttl_days: int = DEFAULT_TRACE_TTL_DAYS,
 ) -> IngestResult:
     """Ingest one bounded batch using PostgreSQL inserts with conflict no-ops."""
 
@@ -459,6 +466,15 @@ def ingest_trace_batch(
     except ValidationError:
         raise APIError(422, "validation_error", "Request validation failed") from None
 
+    if (
+        isinstance(payload_ttl_days, bool)
+        or not isinstance(payload_ttl_days, int)
+        or payload_ttl_days <= 0
+        or isinstance(trace_ttl_days, bool)
+        or not isinstance(trace_ttl_days, int)
+        or trace_ttl_days <= 0
+    ):
+        raise ValueError("Retention TTL values must be positive integers")
     now = _as_utc(clock())
     prepared = [_prepare_span(span, identity) for span in validated]
     trace_ids = tuple(sorted({span.trace_id for span in prepared}))
@@ -478,6 +494,7 @@ def ingest_trace_batch(
             "state": "open",
             "first_seen_at": now,
             "last_seen_at": now,
+            "expires_at": now + timedelta(days=trace_ttl_days),
             "completed_at": None,
             "app_revision": None,
             "pseudonymous_actor_id": None,
@@ -492,6 +509,40 @@ def ingest_trace_batch(
             .values(chunk)
             .on_conflict_do_nothing(index_elements=["tenant_id", "trace_id"])
         )
+    # Lock every touched trace before checking tombstones or writing spans and
+    # payload fixtures.  A concurrent purge therefore either wins and causes a
+    # safe 409 rollback, or waits and includes the committed spans in its closure.
+    session.scalars(
+        select(Trace)
+        .where(
+            Trace.tenant_id == identity.tenant_id,
+            Trace.trace_id.in_(trace_ids),
+        )
+        .order_by(Trace.trace_id)
+        .with_for_update()
+    ).all()
+    purged_trace = session.scalar(
+        select(RetentionTombstone.resource_id)
+        .where(
+            RetentionTombstone.tenant_id == identity.tenant_id,
+            RetentionTombstone.resource_type == "trace",
+            RetentionTombstone.resource_id.in_(trace_ids),
+        )
+        .limit(1)
+    )
+    if purged_trace is not None:
+        raise APIError(409, "trace_purged", "Trace has been purged")
+    expired_trace = session.scalar(
+        select(Trace.trace_id)
+        .where(
+            Trace.tenant_id == identity.tenant_id,
+            Trace.trace_id.in_(trace_ids),
+            Trace.expires_at <= now,
+        )
+        .limit(1)
+    )
+    if expired_trace is not None:
+        raise APIError(409, "trace_expired", "Trace retention period has elapsed")
 
     inserted_keys: set[tuple[str, str]] = set()
     for chunk in _chunks(unique):
@@ -522,6 +573,7 @@ def ingest_trace_batch(
             payload_approved=True,
             redaction_state="redacted",
             now=now,
+            payload_ttl_days=payload_ttl_days,
         )
         session.execute(
             update(Span)
@@ -573,6 +625,7 @@ def _trace_dict(trace: Trace, span_count: int) -> dict[str, Any]:
         "state": trace.state,
         "first_seen_at": _iso_utc(trace.first_seen_at),
         "last_seen_at": _iso_utc(trace.last_seen_at),
+        "expires_at": _iso_utc(trace.expires_at),
         "completed_at": _iso_utc(trace.completed_at),
         "app_revision": trace.app_revision,
         "pseudonymous_actor_id": trace.pseudonymous_actor_id,
@@ -625,6 +678,8 @@ def list_traces(
     traces, grouped = _load_snapshot(session, identity.tenant_id, None, for_update=True)
     result: list[dict[str, Any]] = []
     for trace in traces:
+        if _trace_expired(trace, now):
+            continue
         spans = grouped.get(trace.trace_id, [])
         _recompute_trace(trace, spans, now, partial_after_seconds)
         result.append(_trace_dict(trace, len(spans)))
@@ -647,6 +702,8 @@ def get_trace_detail(
     if not traces:
         raise APIError(404, "not_found", "Resource not found")
     trace = traces[0]
+    if _trace_expired(trace, now):
+        raise APIError(404, "not_found", "Resource not found")
     spans = grouped.get(trace_id, [])
     _recompute_trace(trace, spans, now, partial_after_seconds)
     session.flush()
@@ -662,6 +719,7 @@ def get_trace_detail(
 __all__ = [
     "ALLOWED_ATTRIBUTES",
     "DEFAULT_PARTIAL_AFTER_SECONDS",
+    "DEFAULT_TRACE_TTL_DAYS",
     "MAX_BATCH_SPANS",
     "IngestResult",
     "SpanInput",

@@ -75,6 +75,7 @@ class Settings(BaseSettings):
     database_url: str | None = None
     llm_eval_api_keys: str = "{}"
     payload_ttl_days: int = Field(default=7, gt=0)
+    trace_ttl_days: int = Field(default=30, gt=0)
     trace_partial_after_seconds: int = Field(default=120, gt=0)
 
     @field_validator("database_url")

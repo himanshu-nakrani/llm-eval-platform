@@ -134,9 +134,14 @@ def test_submission_idempotency_reports_and_tenant_isolation(engine, settings, m
     execution_engines = []
     real_execute = evaluation_routes.execute_run
 
-    def recording_execute(tenant_id, run_id, *, engine):
+    def recording_execute(tenant_id, run_id, *, engine, payload_ttl_days=7):
         execution_engines.append(engine)
-        return real_execute(tenant_id, run_id, engine=engine)
+        return real_execute(
+            tenant_id,
+            run_id,
+            engine=engine,
+            payload_ttl_days=payload_ttl_days,
+        )
 
     monkeypatch.setattr(evaluation_routes, "execute_run", recording_execute)
 
@@ -226,6 +231,54 @@ def test_submission_idempotency_reports_and_tenant_isolation(engine, settings, m
                 headers={"X-API-Key": "test-reviewer-key", "Idempotency-Key": f"arbitrary-{uuid4().hex}"},
             )
             assert arbitrary_fixture_response.status_code == 422
+    finally:
+        _cleanup(engine, tenant_id)
+
+
+def test_arm_pin_credentials_are_rejected_and_legacy_values_redacted(engine, settings):
+    tenant_id = f"arm-pins-{uuid4().hex}"
+    body = _seed(engine, tenant_id)
+    application = _read_application(engine, settings, tenant_id)
+    secret = "sk-live-rawSecret123"
+    try:
+        with TestClient(application) as client:
+            for index, field in enumerate(
+                ("app_revision", "prompt_revision", "model", "provider_revision")
+            ):
+                invalid = deepcopy(body)
+                invalid["candidate"][field] = secret
+                response = client.post(
+                    "/v1/evaluations",
+                    json=invalid,
+                    headers={
+                        "X-API-Key": "test-reviewer-key",
+                        "Idempotency-Key": f"invalid-arm-{index}-{uuid4().hex}",
+                    },
+                )
+                assert response.status_code == 422
+                assert secret not in response.text
+
+            with Session(engine) as session:
+                assert session.query(EvalRun).filter_by(tenant_id=tenant_id).count() == 0
+
+            with Session(engine, expire_on_commit=False) as session:
+                with session.begin():
+                    run = service.create_evaluation_run(
+                        session,
+                        tenant_id=tenant_id,
+                        request=EvaluationRequest.model_validate(body),
+                        created_by="route-owner",
+                    )
+                    run.candidate = {**run.candidate, "model": secret}
+                    run_id = run.id
+
+            detail = client.get(
+                f"/v1/evaluations/{run_id}",
+                headers={"X-API-Key": "test-reader-key"},
+            )
+            assert detail.status_code == 200
+            assert secret not in detail.text
+            assert detail.json()["candidate"]["model"] == "[REDACTED]"
     finally:
         _cleanup(engine, tenant_id)
 

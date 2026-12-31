@@ -20,6 +20,7 @@ def test_all_required_tables_are_mapped() -> None:
         "idempotency_record",
         "case_execution",
         "calibration",
+        "retention_tombstone",
     }
 
 
@@ -38,6 +39,7 @@ def test_tenant_scoped_composite_keys_match_the_contract() -> None:
         "idempotency_record": ["tenant_id", "key"],
         "case_execution": ["tenant_id", "run_id", "case_id", "arm", "attempt"],
         "calibration": ["tenant_id", "id"],
+        "retention_tombstone": ["tenant_id", "resource_type", "resource_id"],
     }
     for table_name, columns in expected_keys.items():
         table = Base.metadata.tables[table_name]
@@ -56,6 +58,7 @@ def test_structured_contract_fields_use_jsonb() -> None:
         "idempotency_record": ["response"],
         "case_execution": ["output", "citations", "tool_calls", "spans"],
         "calibration": ["metrics"],
+        "retention_tombstone": ["dependent_run_ids"],
     }
     for table_name, column_names in jsonb_columns.items():
         table = Base.metadata.tables[table_name]

@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.auth import Identity, require_roles
+from app.config import Settings, get_settings
 from app.database import get_db
 from app.errors import APIError
 from app.idempotency import fingerprint_request, idempotency_transaction, require_idempotency_key
@@ -38,6 +39,7 @@ async def submit_evaluation(
     background_tasks: BackgroundTasks,
     session: Session = Depends(get_db),
     identity: Identity = Depends(require_roles("reviewer", "admin")),
+    settings: Settings = Depends(get_settings),
 ) -> JSONResponse:
     """Validate all pins, atomically create the frozen run, then queue work."""
 
@@ -83,6 +85,7 @@ async def submit_evaluation(
         identity.tenant_id,
         run.id,
         engine=request.app.state.get_engine(),
+        payload_ttl_days=settings.payload_ttl_days,
     )
     return JSONResponse(content=response, status_code=202)
 

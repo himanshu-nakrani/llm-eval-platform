@@ -16,7 +16,14 @@ from sqlalchemy.orm import Session
 from app.checks import output_schema_definition_errors
 from app.errors import APIError
 from app.fixture_service import fixture_ref, get_fixture
-from app.models import CaseVersion, Dataset, DatasetRevision, Fixture, Trace
+from app.models import (
+    CaseVersion,
+    Dataset,
+    DatasetRevision,
+    Fixture,
+    RetentionTombstone,
+    Trace,
+)
 from app.privacy import contains_sensitive_text, sanitize_sensitive_data
 
 
@@ -412,9 +419,74 @@ def _validate_references(
     tenant_id: str,
     cases: Sequence[Mapping[str, Any]],
 ) -> None:
+    fixture_refs = sorted(
+        {case["fixture_ref"] for case in cases if case["fixture_ref"] is not None}
+    )
+    trace_ids = sorted(
+        {case["source_trace_id"] for case in cases if case["source_trace_id"] is not None}
+    )
+    trace_rows = {}
+    if trace_ids:
+        # The caller holds the dataset row lock.  Trace then fixture ordering
+        # matches evaluation creation and purge, including after lock waits.
+        trace_rows = {
+            row.trace_id: row
+            for row in session.scalars(
+                select(Trace)
+                .where(
+                    Trace.tenant_id == tenant_id,
+                    Trace.trace_id.in_(trace_ids),
+                )
+                .order_by(Trace.trace_id)
+                .with_for_update()
+            ).all()
+        }
+    purged_trace_ids = set()
+    if trace_ids:
+        purged_trace_ids = set(
+            session.scalars(
+                select(RetentionTombstone.resource_id).where(
+                    RetentionTombstone.tenant_id == tenant_id,
+                    RetentionTombstone.resource_type == "trace",
+                    RetentionTombstone.resource_id.in_(trace_ids),
+                )
+            ).all()
+        )
+    if fixture_refs:
+        session.scalars(
+            select(Fixture)
+            .where(
+                Fixture.tenant_id == tenant_id,
+                Fixture.ref.in_(fixture_refs),
+            )
+            .order_by(Fixture.ref)
+            .with_for_update()
+        ).all()
+    purged_fixture_refs = set()
+    if fixture_refs:
+        purged_fixture_refs = set(
+            session.scalars(
+                select(RetentionTombstone.resource_id).where(
+                    RetentionTombstone.tenant_id == tenant_id,
+                    RetentionTombstone.resource_type == "fixture",
+                    RetentionTombstone.resource_id.in_(fixture_refs),
+                )
+            ).all()
+        )
+
+    now = datetime.now(timezone.utc)
     for case in cases:
         ref = case["fixture_ref"]
-        if ref is not None and get_fixture(session, tenant_id=tenant_id, ref=ref) is None:
+        if ref is not None and (
+            ref in purged_fixture_refs
+            or get_fixture(session, tenant_id=tenant_id, ref=ref) is None
+        ):
+            if ref in purged_fixture_refs:
+                raise APIError(
+                    409,
+                    "retention_evidence_unavailable",
+                    "Fixture reference is no longer replayable",
+                )
             other_tenant = session.scalar(
                 select(Fixture.tenant_id)
                 .where(Fixture.ref == ref, Fixture.tenant_id != tenant_id)
@@ -430,12 +502,13 @@ def _validate_references(
 
         trace_id = case["source_trace_id"]
         if trace_id is not None:
-            trace = session.scalar(
-                select(Trace).where(
-                    Trace.tenant_id == tenant_id,
-                    Trace.trace_id == trace_id,
+            trace = trace_rows.get(trace_id)
+            if trace_id in purged_trace_ids:
+                raise APIError(
+                    409,
+                    "retention_evidence_unavailable",
+                    "Source trace is no longer replayable",
                 )
-            )
             if trace is None:
                 other_tenant = session.scalar(
                     select(Trace.tenant_id)
@@ -451,6 +524,15 @@ def _validate_references(
                     422,
                     "invalid_source_trace",
                     "Source trace reference does not exist",
+                )
+            expires_at = trace.expires_at
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if expires_at <= now:
+                raise APIError(
+                    409,
+                    "retention_evidence_unavailable",
+                    "Source trace retention has elapsed",
                 )
 
 

@@ -102,6 +102,7 @@ class Trace(TenantMixin, Base):
         ),
         Index("ix_trace_state_seen", "tenant_id", "state", "first_seen_at"),
         Index("ix_trace_app_revision", "tenant_id", "app_revision", "first_seen_at"),
+        Index("ix_trace_expiry", "tenant_id", "expires_at"),
     )
 
     trace_id: Mapped[str] = mapped_column(String(128))
@@ -114,6 +115,11 @@ class Trace(TenantMixin, Base):
     )
     last_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("NOW() + INTERVAL '30 days'"),
+        nullable=False,
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     app_revision: Mapped[str | None] = mapped_column(String(128))
@@ -377,6 +383,39 @@ class Fixture(TenantMixin, CreatedAtMixin, Base):
     redaction_state: Mapped[str] = mapped_column(String(32), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_by: Mapped[str] = mapped_column(String(128), nullable=False)
+
+
+class RetentionTombstone(TenantMixin, CreatedAtMixin, Base):
+    """Content-free audit record for a physically purged diagnostic resource."""
+
+    __tablename__ = "retention_tombstone"
+    __table_args__ = (
+        PrimaryKeyConstraint(
+            "tenant_id", "resource_type", "resource_id", name="pk_retention_tombstone"
+        ),
+        CheckConstraint(
+            "resource_type IN ('fixture', 'trace')", name="valid_retention_resource_type"
+        ),
+        CheckConstraint(
+            "reason IN ('reviewer_request', 'privacy_incident', 'legal_erasure', 'expired')",
+            name="valid_retention_reason",
+        ),
+        Index(
+            "ix_retention_tombstone_created",
+            "tenant_id",
+            "created_at",
+            "resource_type",
+            "resource_id",
+        ),
+    )
+
+    resource_type: Mapped[str] = mapped_column(String(16))
+    resource_id: Mapped[str] = mapped_column(String(128))
+    reason: Mapped[str] = mapped_column(String(32), nullable=False)
+    actor: Mapped[str] = mapped_column(String(128), nullable=False)
+    dependent_run_ids: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
 
 
 class IdempotencyRecord(TenantMixin, CreatedAtMixin, Base):
