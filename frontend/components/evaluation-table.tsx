@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { DecisionBadge } from "@/components/decision-badge";
+import { NonReplayableWarning } from "@/components/retention-warning";
 import { StateBadge } from "@/components/ui";
 import { formatDateTime } from "@/lib/format";
 import type { EvaluationSummary } from "@/lib/types";
@@ -21,7 +22,10 @@ export function EvaluationTable({ evaluations }: { evaluations: EvaluationSummar
                 <th scope="row"><Link className="text-link" href={`/evaluations/${encodeURIComponent(evaluation.run_id)}`}>{evaluation.run_id}</Link></th>
                 <td>{datasetId ?? "Not reported"}{revision === undefined ? "" : ` · r${revision}`}</td>
                 <td><StateBadge state={evaluation.state} /></td>
-                <td>{evaluation.decision ? <DecisionBadge value={evaluation.decision} /> : <span className="muted">Open report</span>}</td>
+                <td>
+                  {evaluation.decision ? <DecisionBadge value={evaluation.decision} /> : <span className="muted">Open report</span>}
+                  {evaluation.non_replayable === true ? <NonReplayableWarning /> : null}
+                </td>
                 <td>{formatDateTime(evaluation.created_at)}</td>
               </tr>
             );

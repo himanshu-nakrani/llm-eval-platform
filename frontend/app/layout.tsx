@@ -20,6 +20,7 @@ const navigation = [
   { href: "/traces", label: "Traces" },
   { href: "/datasets", label: "Datasets" },
   { href: "/evaluations", label: "Evaluations" },
+  { href: "/retention", label: "Retention" },
   { href: "/reviews", label: "Reviews" },
   { href: "/calibrations", label: "Calibrations" },
 ];

@@ -9,6 +9,7 @@ import {
 } from "@/lib/identity";
 import { getSession } from "@/lib/session";
 import { containsNonFiniteNumber } from "@/lib/json";
+import { projectRetentionTombstone } from "@/lib/retention";
 import type {
   Calibration,
   CaseInput,
@@ -24,6 +25,9 @@ import type {
   EvaluationRequest,
   FixtureRequest,
   FixtureResponse,
+  RetentionPurgeRequest,
+  RetentionPurgeResponse,
+  RetentionTombstoneListResponse,
   Review,
   ReviewListResponse,
   ReviewRequest,
@@ -290,6 +294,20 @@ export function createEvaluation(
   idempotencyKey?: string,
 ): Promise<EvaluationAccepted> {
   return post("/evaluations", request, idempotencyKey);
+}
+
+export async function getRetentionTombstones(): Promise<RetentionTombstoneListResponse> {
+  const response = await apiFetch<RetentionTombstoneListResponse>("/retention/tombstones");
+  return {
+    tombstones: response.tombstones.map(projectRetentionTombstone),
+  };
+}
+
+export function purgeRetention(
+  request: RetentionPurgeRequest,
+  idempotencyKey?: string,
+): Promise<RetentionPurgeResponse> {
+  return post("/retention/purge", request, idempotencyKey);
 }
 
 export function getReviews(): Promise<ReviewListResponse> {

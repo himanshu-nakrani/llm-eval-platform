@@ -4,6 +4,7 @@ import Link from "next/link";
 import { ArmPinCard } from "@/components/arm-pin-card";
 import { CaseResults } from "@/components/case-results";
 import { DecisionPanel } from "@/components/decision-panel";
+import { NonReplayableWarning } from "@/components/retention-warning";
 import { ErrorNotice, PageHeader, StateBadge } from "@/components/ui";
 import { getEvaluation, getEvaluationDecision } from "@/lib/api";
 import { formatDateTime, formatSignedPoints } from "@/lib/format";
@@ -49,7 +50,10 @@ export default async function EvaluationDetailPage({
       />
 
       {decisionResult.status === "rejected" ? (
-        <ErrorNotice error={decisionResult.reason} title="Decision could not be loaded" />
+        <>
+          <ErrorNotice error={decisionResult.reason} title="Decision could not be loaded" />
+          {detail.non_replayable === true ? <NonReplayableWarning /> : null}
+        </>
       ) : <DecisionPanel decision={decisionResult.value} detail={detail} />}
 
       <section aria-labelledby="frozen-pins-title">

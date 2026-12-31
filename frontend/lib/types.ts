@@ -212,6 +212,7 @@ export interface EvaluationAccepted {
 export interface EvaluationSummary {
   run_id: string;
   state: RunState;
+  non_replayable?: boolean;
   dataset?: DatasetPin;
   dataset_id?: string;
   dataset_revision?: number;
@@ -280,6 +281,7 @@ export interface ArmValues<T> {
 export interface EvaluationDetail {
   run_id: string;
   state: RunState;
+  non_replayable?: boolean;
   dataset: DatasetPin;
   baseline: ArmPin;
   candidate: ArmPin;
@@ -319,6 +321,7 @@ export interface EvaluationDecision {
   run_id: string;
   decision: DecisionValue;
   state?: RunState;
+  non_replayable?: boolean;
   completed: number;
   expected: number;
   failed_rules: FailedRule[];
@@ -339,6 +342,47 @@ export interface ReviewRequest {
   run_id: string;
   adjudicated_value: "pass" | "fail";
   reason: string;
+}
+
+export type RetentionResourceType = "fixture" | "trace" | "redacted";
+export type RetentionReasonCode =
+  | "reviewer_request"
+  | "privacy_incident"
+  | "legal_erasure"
+  | "expired"
+  | "redacted";
+export type RetentionPurgeReasonCode = Exclude<
+  RetentionReasonCode,
+  "expired" | "redacted"
+>;
+
+export interface RetentionTombstone {
+  resource_type: RetentionResourceType;
+  resource_id: string;
+  reason: RetentionReasonCode;
+  actor: string;
+  created_at: string;
+  dependent_run_ids: string[];
+}
+
+export interface RetentionTombstoneListResponse {
+  tombstones: RetentionTombstone[];
+}
+
+export interface RetentionPurgeRequest {
+  reason: RetentionPurgeReasonCode;
+  fixture_refs: string[];
+  trace_ids: string[];
+}
+
+export interface RetentionPurgedResource {
+  resource_type: RetentionResourceType;
+  resource_id: string;
+}
+
+export interface RetentionPurgeResponse {
+  purged: RetentionPurgedResource[];
+  dependent_run_ids: string[];
 }
 
 export type CalibrationOutcome = "pass" | "fail";

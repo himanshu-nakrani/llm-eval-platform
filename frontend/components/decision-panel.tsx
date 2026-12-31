@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { DecisionBadge } from "@/components/decision-badge";
+import { NonReplayableWarning } from "@/components/retention-warning";
 import { StateBadge } from "@/components/ui";
 import { decisionDescription } from "@/lib/decision";
 import { formatScoreValue } from "@/lib/governed";
@@ -56,6 +57,7 @@ export function DecisionPanel({
   const lowerBound = interval?.[0];
   const toleranceRatio = detail.gate.tolerance_points / 100;
   const belowTolerance = lowerBound !== undefined && lowerBound < -toleranceRatio;
+  const nonReplayable = decision.non_replayable === true || detail.non_replayable === true;
 
   return (
     <section className="panel decision-panel" aria-labelledby="decision-title">
@@ -70,6 +72,8 @@ export function DecisionPanel({
           <StateBadge state={decision.state ?? detail.state} />
         </div>
       </div>
+
+      {nonReplayable ? <NonReplayableWarning /> : null}
 
       <div className="completion-block">
         <div className="completion-label"><strong>Evidence completion</strong><span>{formatNumber(decision.completed)} / {formatNumber(decision.expected)} cases</span></div>
