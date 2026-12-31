@@ -6,70 +6,26 @@ import type {
   CalibrationOutcome,
 } from "@/lib/types";
 
-export const AUTOMATED_QUALITY_THRESHOLD = 0.85;
-
-export interface AutomatedQualityState {
-  enabled: boolean;
-  thresholdMet: boolean;
-  apiEnabled: boolean;
-}
-
-export function getAutomatedQualityState(
-  heldOutAgreement: number | null | undefined,
-  apiApproval: boolean | null | undefined,
-): AutomatedQualityState {
-  const thresholdMet =
-    typeof heldOutAgreement === "number" &&
-    Number.isFinite(heldOutAgreement) &&
-    heldOutAgreement >= AUTOMATED_QUALITY_THRESHOLD;
-  const apiEnabled = apiApproval === true;
-  return {
-    enabled: thresholdMet && apiEnabled,
-    thresholdMet,
-    apiEnabled,
-  };
-}
-
-export function AutomatedQualityNotice({
-  heldOutAgreement,
-  apiApproval,
-}: {
-  heldOutAgreement: number | null | undefined;
-  apiApproval: boolean | null | undefined;
-}) {
-  const quality = getAutomatedQualityState(heldOutAgreement, apiApproval);
+export function AutomatedQualityNotice({ reason }: { reason: string }) {
   return (
     <section
-      className={`notice ${quality.enabled ? "notice-success" : "notice-error"}`}
+      className="notice notice-error"
       aria-labelledby="automated-quality-title"
-      data-automated-quality={quality.enabled ? "enabled" : "disabled"}
+      data-automated-quality="disabled"
+      data-automated-quality-reason={reason}
     >
       <div className="section-heading">
         <div>
           <p className="eyebrow">EV-08 kill switch</p>
-          <h2 id="automated-quality-title">
-            Automated quality approval {quality.enabled ? "enabled" : "disabled"}
-          </h2>
+          <h2 id="automated-quality-title">Automated quality approval disabled</h2>
         </div>
-        <Badge tone={quality.enabled ? "positive" : "critical"}>
-          {quality.enabled ? "Enabled" : "Disabled"}
-        </Badge>
+        <Badge tone="critical">Disabled</Badge>
       </div>
-      {quality.enabled ? (
-        <p>
-          Held-out agreement {formatPercent(heldOutAgreement, 2)} meets the 85% minimum and the API approval flag is true. Deterministic checks still gate every release.
-        </p>
-      ) : !quality.thresholdMet ? (
-        <p className="text-warning">
-          Held-out agreement {formatPercent(heldOutAgreement, 2)} does not meet the 85% minimum. Automated quality approval is disabled; nuance checks route to humans while deterministic checks still gate.
-        </p>
-      ) : (
-        <p className="text-warning">
-          Held-out agreement {formatPercent(heldOutAgreement, 2)} meets the 85% minimum, but the API approval flag is not true. Automated quality approval remains disabled and nuance checks route to humans.
-        </p>
-      )}
+      <p className="text-warning">
+        Historical reports are read-only. Automated nuance approval is disabled because evidence-backed calibration collection is not enabled. Reason: <code>{reason}</code>.
+      </p>
       <p className="muted">
-        API automated_quality_approval: <code>{String(apiApproval)}</code> · Held-out agreement: <code>{formatPercent(heldOutAgreement, 2)}</code>
+        Raw held-out agreement and legacy API approval flags are historical metrics only; they cannot enable automated approval. Nuance checks route to humans while deterministic checks still gate every release.
       </p>
     </section>
   );
@@ -131,6 +87,8 @@ export function ConfusionMatrix({
 
 export function CalibrationReport({ calibration }: { calibration: Calibration }) {
   const { metrics } = calibration;
+  const baselinePromptRevision = calibration.baseline_prompt_revision?.trim() || null;
+  const candidatePromptRevision = calibration.candidate_prompt_revision?.trim() || null;
   const summaries = [
     {
       label: "Overall agreement",
@@ -154,19 +112,18 @@ export function CalibrationReport({ calibration }: { calibration: Calibration })
 
   return (
     <div className="page-stack">
-      <AutomatedQualityNotice
-        heldOutAgreement={calibration.held_out_agreement}
-        apiApproval={calibration.automated_quality_approval}
-      />
+      <AutomatedQualityNotice reason={calibration.approval_reason} />
 
       <section aria-labelledby="calibration-pins-title">
         <div className="section-heading">
-          <div><p className="eyebrow">Append-only evidence</p><h2 id="calibration-pins-title">Persisted calibration identity</h2></div>
+          <div><p className="eyebrow">Read-only historical evidence</p><h2 id="calibration-pins-title">Persisted calibration identity</h2></div>
         </div>
         <dl className="metadata-grid panel">
           <div><dt>Calibration ID</dt><dd>{calibration.id}</dd></div>
           <div><dt>Grader revision</dt><dd>{calibration.grader_revision}</dd></div>
           <div><dt>Rubric revision</dt><dd>{formatNumber(calibration.rubric_revision)}</dd></div>
+          <div><dt>Baseline prompt revision</dt><dd className={baselinePromptRevision ? undefined : "text-warning"}>{baselinePromptRevision ?? "Missing (legacy)"}</dd></div>
+          <div><dt>Candidate prompt revision</dt><dd className={candidatePromptRevision ? undefined : "text-warning"}>{candidatePromptRevision ?? "Missing (legacy)"}</dd></div>
           <div><dt>Sample size</dt><dd>{formatNumber(calibration.sample_size)}</dd></div>
           <div><dt>Created by</dt><dd>{calibration.created_by}</dd></div>
           <div><dt>Created</dt><dd>{formatDateTime(calibration.created_at)}</dd></div>

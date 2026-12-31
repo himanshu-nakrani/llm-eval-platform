@@ -11,7 +11,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/api", () => ({
-  createCalibration: vi.fn(),
   createDataset: vi.fn(),
   createDatasetRevision: vi.fn(),
   createEvaluation: mocks.createEvaluation,

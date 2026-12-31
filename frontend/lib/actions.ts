@@ -4,13 +4,10 @@ import { revalidatePath } from "next/cache";
 import { z, type ZodError } from "zod";
 
 import {
-  CalibrationValidationError,
   calibrationPinsSchema,
   calibrationValidationMessage,
-  parseCalibrationRequest,
 } from "@/components/calibration-validation";
 import {
-  createCalibration,
   createDataset,
   createDatasetRevision,
   createEvaluation,
@@ -319,32 +316,6 @@ export async function createReviewAction(
   }
 }
 
-export async function createCalibrationAction(
-  _previousState: ActionState,
-  formData: FormData,
-): Promise<ActionState> {
-  try {
-    const input = parseCalibrationRequest(
-      readString(formData, "grader_revision"),
-      readNumber(formData, "rubric_revision", "Rubric revision"),
-      readString(formData, "examples"),
-    );
-    const calibration = await createCalibration(input);
-    revalidatePath("/calibrations");
-    revalidatePath(`/calibrations/${calibration.id}`);
-    return {
-      status: "success",
-      message: `Calibration ${calibration.id} persisted. Open the report for its computed agreement and approval state.`,
-      href: `/calibrations/${encodeURIComponent(calibration.id)}`,
-    };
-  } catch (error) {
-    if (error instanceof CalibrationValidationError) {
-      return { status: "error", message: error.message };
-    }
-    return mutationError(error);
-  }
-}
-
 export async function lookupLatestCalibrationAction(
   _previousState: ActionState,
   formData: FormData,
@@ -353,6 +324,8 @@ export async function lookupLatestCalibrationAction(
     const parsed = calibrationPinsSchema.safeParse({
       grader_revision: readString(formData, "grader_revision"),
       rubric_revision: readNumber(formData, "rubric_revision", "Rubric revision"),
+      baseline_prompt_revision: readString(formData, "baseline_prompt_revision"),
+      candidate_prompt_revision: readString(formData, "candidate_prompt_revision"),
     });
     if (!parsed.success) {
       throw new ActionInputError(calibrationValidationMessage(parsed.error));
@@ -360,10 +333,12 @@ export async function lookupLatestCalibrationAction(
     const calibration = await getLatestCalibration(
       parsed.data.grader_revision,
       parsed.data.rubric_revision,
+      parsed.data.baseline_prompt_revision,
+      parsed.data.candidate_prompt_revision,
     );
     return {
       status: "success",
-      message: `Latest calibration ${calibration.id} found for the exact grader and rubric pins.`,
+      message: `Latest calibration ${calibration.id} found for the exact grader, rubric, and prompt-pair pins.`,
       href: `/calibrations/${encodeURIComponent(calibration.id)}`,
     };
   } catch (error) {

@@ -10,7 +10,6 @@ import {
 import { getSession } from "@/lib/session";
 import type {
   Calibration,
-  CalibrationCreateRequest,
   CaseInput,
   Dataset,
   DatasetDetail,
@@ -243,20 +242,17 @@ export function createFixture(
   return post("/fixtures", request, idempotencyKey);
 }
 
-export function createCalibration(
-  request: CalibrationCreateRequest,
-  idempotencyKey?: string,
-): Promise<Calibration> {
-  return post("/calibrations", request, idempotencyKey);
-}
-
 export function getLatestCalibration(
   graderRevision: string,
   rubricRevision: number,
+  baselinePromptRevision: string,
+  candidatePromptRevision: string,
 ): Promise<Calibration> {
   const query = new URLSearchParams({
     grader_revision: graderRevision,
     rubric_revision: String(rubricRevision),
+    baseline_prompt_revision: baselinePromptRevision,
+    candidate_prompt_revision: candidatePromptRevision,
   });
   return apiFetch(`/calibrations?${query.toString()}`);
 }

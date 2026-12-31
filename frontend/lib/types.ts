@@ -1,3 +1,5 @@
+import { CALIBRATION_EVIDENCE_REQUIRED } from "@/lib/calibration-constants";
+
 export type { WorkbenchIdentity } from "@/lib/identity";
 
 export type JsonObject = Record<string, unknown>;
@@ -332,19 +334,6 @@ export interface ReviewRequest {
 
 export type CalibrationOutcome = "pass" | "fail";
 
-export interface CalibrationExample {
-  id: string;
-  category: string;
-  expected: CalibrationOutcome;
-  predicted: CalibrationOutcome;
-}
-
-export interface CalibrationCreateRequest {
-  grader_revision: string;
-  rubric_revision: number;
-  examples: CalibrationExample[];
-}
-
 export interface CalibrationConfusionMatrix {
   expected_pass: {
     predicted_pass: number;
@@ -382,10 +371,13 @@ export interface Calibration {
   id: string;
   grader_revision: string;
   rubric_revision: number;
+  baseline_prompt_revision: string | null;
+  candidate_prompt_revision: string | null;
   sample_size: number;
   held_out_agreement: number;
   metrics: CalibrationMetrics;
   automated_quality_approval: boolean;
+  approval_reason: typeof CALIBRATION_EVIDENCE_REQUIRED;
   created_by: string;
   created_at: string | null;
 }

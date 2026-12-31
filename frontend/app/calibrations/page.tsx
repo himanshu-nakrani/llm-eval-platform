@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 
 import {
-  CalibrationForm,
+  CalibrationEvidenceNotice,
   LatestCalibrationLookup,
 } from "@/components/calibration-form";
 import { EmptyState, PageHeader } from "@/components/ui";
@@ -14,14 +14,14 @@ export default function CalibrationsPage() {
       <PageHeader
         eyebrow="EV-08 grader quality gate"
         title="Grader calibration"
-        description="Pin a grader and rubric to 100 double-reviewed outcomes, then inspect the persisted agreement report and automated-quality kill switch."
+        description="Inspect read-only historical agreement reports using exact grader, rubric, and baseline/candidate prompt-pair pins. Automated nuance approval is disabled."
       />
       <div className="content-with-sidebar">
-        <CalibrationForm />
+        <CalibrationEvidenceNotice />
         <div className="page-stack">
           <LatestCalibrationLookup />
           <EmptyState title="No calibration report selected">
-            This page does not infer a latest report without exact grader and rubric pins. Create a report or use the lookup to open persisted evidence.
+            This page does not infer a latest report without exact grader, rubric, and prompt-pair pins. Use the lookup to open persisted read-only evidence.
           </EmptyState>
         </div>
       </div>
