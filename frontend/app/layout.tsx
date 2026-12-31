@@ -54,7 +54,7 @@ export default async function RootLayout({
         </header>
         <main id="main-content" className="site-main" tabIndex={-1}>{children}</main>
         <footer className="site-footer">
-          <p>Private release evidence · API credentials remain on the server.</p>
+          <p>Private release evidence · Encrypted, HTTP-only reviewer sessions.</p>
         </footer>
       </body>
     </html>

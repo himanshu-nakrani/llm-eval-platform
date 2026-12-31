@@ -28,8 +28,8 @@ export function LoginForm() {
           required
         />
         <small id="api-key-help">
-          Use your own reviewer key. It is verified once and never displayed or
-          written to browser storage.
+          Use your own reviewer key. It is verified once, never displayed, and
+          stored only in an encrypted, HTTP-only session cookie.
         </small>
       </div>
       <div>
