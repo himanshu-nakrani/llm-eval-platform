@@ -23,7 +23,7 @@ export function EvaluationTable({ evaluations }: { evaluations: EvaluationSummar
                 <td>{datasetId ?? "Not reported"}{revision === undefined ? "" : ` · r${revision}`}</td>
                 <td><StateBadge state={evaluation.state} /></td>
                 <td>
-                  {evaluation.decision ? <DecisionBadge value={evaluation.decision} /> : <span className="muted">Open report</span>}
+                  <DecisionBadge value={evaluation.decision} />
                   {evaluation.non_replayable === true ? <NonReplayableWarning /> : null}
                 </td>
                 <td>{formatDateTime(evaluation.created_at)}</td>

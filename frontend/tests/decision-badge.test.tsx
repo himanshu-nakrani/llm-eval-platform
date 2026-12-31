@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { DecisionBadge } from "@/components/decision-badge";
+import { EvaluationTable } from "@/components/evaluation-table";
 import { isAllowed } from "@/lib/decision";
 
 describe("DecisionBadge", () => {
@@ -26,6 +27,7 @@ describe("DecisionBadge", () => {
     expect(html).toContain('data-decision="needs_review"');
     expect(html).toContain("decision-warning");
     expect(html).toContain("Needs review");
+    expect(html).toContain("decision-description");
     expect(html).toContain("this is not a pass");
     expect(isAllowed("needs_review")).toBe(false);
   });
@@ -47,5 +49,18 @@ describe("DecisionBadge", () => {
       expect(html).toContain("treat it as not allowed");
       expect(isAllowed(value)).toBe(false);
     }
+  });
+});
+
+describe("EvaluationTable decisions", () => {
+  it("fails closed when the API omits a decision", () => {
+    const html = renderToStaticMarkup(
+      <EvaluationTable evaluations={[{ run_id: "run-1", state: "running" }]} />,
+    );
+
+    expect(html).toContain("Unknown decision");
+    expect(html).toContain("treat it as not allowed");
+    expect(html).not.toContain("Open report");
+    expect(html).toContain('role="region"');
   });
 });

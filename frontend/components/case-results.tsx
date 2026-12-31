@@ -54,6 +54,9 @@ export function CaseResults({ detail }: { detail: EvaluationDetail }) {
           <tbody>
             {cases.map((result, index) => {
               const outcome = pairedOutcome(result);
+              const incompletePair = result.outcome === undefined && (
+                armPass(result, "baseline") === undefined || armPass(result, "candidate") === undefined
+              );
               const revision = result.case_revision ?? result.revision ?? detail.dataset.revision;
               const scores = result.scores && result.scores.length > 0
                 ? result.scores
@@ -68,7 +71,7 @@ export function CaseResults({ detail }: { detail: EvaluationDetail }) {
                   </th>
                   <td><ArmResultCell result={result} arm="baseline" /></td>
                   <td><ArmResultCell result={result} arm="candidate" /></td>
-                  <td><Badge tone={outcome === "win" ? "positive" : outcome === "loss" ? "critical" : outcome === "pending" || outcome === "needs_review" ? "warning" : "neutral"}><span data-outcome={outcome}>{outcomeLabel(outcome)}</span></Badge></td>
+                  <td><Badge tone={incompletePair ? "neutral" : outcome === "win" ? "positive" : outcome === "loss" ? "critical" : outcome === "pending" || outcome === "needs_review" ? "warning" : "neutral"}><span data-outcome={incompletePair ? "incomplete" : outcome}>{incompletePair ? "Incomplete pair" : outcomeLabel(outcome)}</span></Badge></td>
                   <td>
                     <details className="result-evidence">
                       <summary>{scores.length} scores · {reviews.length} reviews</summary>

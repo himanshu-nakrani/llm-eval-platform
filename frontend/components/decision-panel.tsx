@@ -3,7 +3,6 @@ import Link from "next/link";
 import { DecisionBadge } from "@/components/decision-badge";
 import { NonReplayableWarning } from "@/components/retention-warning";
 import { StateBadge } from "@/components/ui";
-import { decisionDescription } from "@/lib/decision";
 import { formatScoreValue } from "@/lib/governed";
 import {
   formatCost,
@@ -65,7 +64,6 @@ export function DecisionPanel({
         <div>
           <p className="eyebrow">Release decision</p>
           <h2 id="decision-title">{decision.run_id}</h2>
-          <p>{decisionDescription(decision.decision)}</p>
         </div>
         <div className="badge-row">
           <DecisionBadge value={decision.decision} />

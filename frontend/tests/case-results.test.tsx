@@ -43,4 +43,29 @@ describe("CaseResults paired outcomes", () => {
     expect(html).toContain("badge-warning");
     expect(html).toContain("Needs review");
   });
+
+  it("distinguishes missing arm evidence from an explicit pending outcome", () => {
+    const html = renderToStaticMarkup(
+      <CaseResults
+        detail={{
+          ...detail,
+          cases: [
+            { case_id: "missing-arm" },
+            {
+              case_id: "explicit-pending",
+              outcome: "pending",
+              baseline_pass: false,
+              candidate_pass: false,
+            },
+          ],
+        }}
+      />,
+    );
+
+    expect(html).toContain("Not reported");
+    expect(html).toContain("Incomplete pair");
+    expect(html).toContain('data-outcome="incomplete"');
+    expect(html).toContain("Pending evidence");
+    expect(html).toContain('data-outcome="pending"');
+  });
 });

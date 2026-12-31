@@ -63,7 +63,7 @@ export function outcomeLabel(outcome: PairedOutcome): string {
 }
 
 export function passLabel(value: boolean | undefined): string {
-  return value === undefined ? "Pending" : value ? "Pass" : "Fail";
+  return value === undefined ? "Not reported" : value ? "Pass" : "Fail";
 }
 
 export function caseReviews(

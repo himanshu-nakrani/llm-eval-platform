@@ -462,6 +462,21 @@ code {
   color: #42545e;
 }
 
+.decision-badge {
+  display: inline-flex;
+  max-width: 24rem;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.3rem;
+}
+
+.decision-description {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
 .notice {
   padding: 1rem 1.1rem;
   border: 1px solid var(--line);
