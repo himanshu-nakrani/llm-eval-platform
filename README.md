@@ -16,6 +16,8 @@ A critical violation blocks a release regardless of aggregate improvement. Missi
 | --- | --- |
 | Trace observability | OpenTelemetry-shaped request, retrieval, tool, and model spans; idempotent batch ingest and replay without consuming rate-limit capacity; out-of-order parent handling; explicit partial traces; span waterfall UI. |
 | Privacy by default | Operational metadata without raw payloads; explicit reviewer approval and redaction for payload capture; content-addressed fixtures with a seven-day default TTL. |
+| Instrumentation SDK | Bounded asynchronous Python export, nested request/retrieval/tool/model helpers, optional FastAPI integration, allowlisted metadata, and drop/retry statistics. |
+| Retention enforcement | Configurable payload/trace TTLs, physical expiry batches, reviewer purge, derivative cleanup, non-replayable runs, and content-free tombstones. |
 | Frozen evaluations | Immutable dataset revisions and pins for app, prompt, model, provider, tools, rubric, grader, adapters, and gate policy; database-backed execution claims prevent concurrent duplicate adapter calls. |
 | Explainable decisions | Deterministic checks with local-only JSON Schema and span/tool trajectory validation, paired pass rates, seeded bootstrap intervals, cost/latency measures, failed-rule evidence, and critical-violation vetoes. |
 | Human adjudication | Reason- and reviewer-attributed, append-only reviews. Automated scores remain queryable; reports show pre- and post-adjudication outcomes. |
@@ -116,6 +118,7 @@ This prepares the real fixture and dataset pins through the API, writes the allo
 | `DATABASE_URL` | Backend, migrations | Explicit PostgreSQL connection URL; required when connecting or migrating. |
 | `LLM_EVAL_API_KEYS` | Backend | JSON object mapping API keys to `{ "tenant_id": "...", "roles": ["..."] }`. |
 | `PAYLOAD_TTL_DAYS` | Backend | Approved payload-fixture lifetime; default `7`. |
+| `TRACE_TTL_DAYS` | Backend | Trace metadata lifetime and source-replay window; default `30`. Existing rows keep their original expiry. |
 | `TRACE_PARTIAL_AFTER_SECONDS` | Backend | Missing-parent grace period before a trace is partial; default `120`. |
 | `LLM_GATEWAY_URL`, `LLM_GATEWAY_API_KEY`, `LLM_GATEWAY_TIMEOUT_SECONDS` | Standalone grader client | Retained for the future evidence workflow; normal evaluations do not call the gateway while evidence-backed calibration is disabled. |
 | `API_URL` | Next.js server | Backend base URL used by server-only actions. |
@@ -138,6 +141,7 @@ This prepares the real fixture and dataset pins through the API, writes the allo
 | Evaluations | Frozen arm/gate pins, paired metrics, uncertainty intervals, failed rules, and example cases. |
 | Reviews | Append a reasoned adjudication without overwriting the automated score. |
 | Calibrations | Find a historical report by exact grader, rubric, baseline-prompt, and candidate-prompt pins; inspect read-only metrics and disabled approval. |
+| Retention | Inspect content-free tombstones and non-replayable warnings; reviewers can purge fixture refs or trace IDs using fixed reason codes. |
 
 Sessions are encrypted with AES-256-GCM, stored in HTTP-only `SameSite=Strict` cookies, and expire after eight hours. API keys are used only by server actions and stored in encrypted sessions; they are not exposed as browser-readable configuration.
 
@@ -160,7 +164,54 @@ Write endpoints require an `Idempotency-Key` header. Replaying the same key and 
 | `POST /v1/evaluations`; `GET /v1/evaluations/{run_id}`; `GET /v1/evaluations/{run_id}/decision` | Submit frozen runs and retrieve reports or enforceable decisions. |
 | `POST /v1/cases/{case_id}/reviews`; `GET /v1/reviews` | Append and list human adjudications. |
 | `GET /v1/calibrations`; `GET /v1/calibrations/{calibration_id}` | Inspect read-only historical calibration reports. `POST /v1/calibrations` is removed and returns 405; automated approval is disabled. |
+| `POST /v1/retention/purge`; `GET /v1/retention/tombstones` | Purge governed diagnostic refs and inspect content-free audit records. Purge reasons are fixed codes, never free text. |
 | `GET /v1/whoami`; `GET /v1/health` | Resolve the current identity or check service health. |
+
+## Instrumentation SDK
+
+Install the Python 3.11+ package, optionally with its FastAPI integration:
+
+```sh
+python3 -m pip install './sdk/python[fastapi]'
+```
+
+```python
+import os
+from llm_eval_instrumentation import Instrumentation
+
+telemetry = Instrumentation(
+    api_key=os.environ["LLM_EVAL_API_KEY"],
+    base_url="http://127.0.0.1:8000/v1",  # /v1 is optional
+    queue_size=1_024,
+    batch_size=100,
+)
+
+with telemetry.request_span("checkout", attributes={"route": "/checkout"}):
+    with telemetry.model_span("answer"):
+        pass  # application work
+
+telemetry.close()  # flush bounded pending work during shutdown
+```
+
+`emit` performs no network I/O. A daemon worker exports bounded batches with idempotent retries; a full queue or exhausted retries increments drop statistics instead of blocking the application. Span helpers discard payload arguments at the app boundary and export only allowlisted operational metadata. `instrument_fastapi(app, telemetry)` adds route-template request spans and closes the exporter during lifespan shutdown.
+
+Run the host-dependent 20-RPS paired microbenchmark against the specification's `<10 ms` p95 overhead target:
+
+```sh
+python3 sdk/python/benchmarks/overhead_20rps.py --requests 40 --rps 20
+```
+
+## Retention operations
+
+Approved payload fixtures default to seven days and traces to 30 days. Changing TTL settings does not rewrite existing expiry timestamps. Run one bounded expiry pass with:
+
+```sh
+docker compose exec backend python -m app.retention_worker --once
+```
+
+Schedule that command with the deployment's cron or job runner; no daemon is bundled. Reviewer/admin purge accepts up to 100 fixture refs and 100 trace IDs per request, with reason code `reviewer_request`, `privacy_incident`, or `legal_erasure`. The worker uses `expired`.
+
+Purge takes exclusive per-tenant administrative locks in dataset → revision → run → trace → fixture order, then removes payload rows and derivative links. Dependent runs become non-replayable and receive terminal decisions in the same transaction; existing decisions and human reviews remain immutable. Tombstones contain only validated resource metadata, a fixed reason code, actor, timestamp, and safe dependent run IDs. Legacy unsafe fields are redacted at the API boundary.
 
 ## CI release gate
 
@@ -226,7 +277,7 @@ Start the Compose database, then install the test dependencies and point both da
 docker compose up -d db
 
 python3 -m venv .venv
-.venv/bin/pip install -e './backend[test]' -e './cli[test]'
+.venv/bin/pip install -e './backend[test]' -e './cli[test]' -e './sdk/python[test]'
 
 export DATABASE_URL='postgresql+psycopg://llm_eval_app:llm_eval_app@127.0.0.1:5432/llm_eval_test'
 export LLM_EVAL_TEST_DATABASE_URL="$DATABASE_URL"
@@ -235,10 +286,12 @@ export LLM_EVAL_API_KEYS='{"local-demo-key":{"tenant_id":"demo","roles":["review
 (cd backend && ../.venv/bin/alembic upgrade head)
 (cd backend && ../.venv/bin/pytest)
 (cd cli && ../.venv/bin/pytest)
+(cd sdk/python && ../../.venv/bin/pytest)
 python3 -m unittest scripts.test_demo
+python3 sdk/python/benchmarks/overhead_20rps.py --requests 40 --rps 20
 ```
 
-The suites cover tenant isolation, replay and conflict behavior, privacy approval boundaries, out-of-order traces, immutable revisions, deterministic scoring, standalone grader-client behavior, fail-closed nuance routing, restart recovery, historical calibration reports, adjudication, decision explanations, and CI reporting. The trace acceptance fixture delivers 10,000 unique spans plus 1,000 duplicates in seeded random order and verifies exactly 10,000 stored spans with correct parent links.
+The suites cover tenant isolation, replay and conflict behavior, privacy approval boundaries, out-of-order traces, immutable revisions, deterministic scoring, standalone grader-client behavior, fail-closed nuance routing, restart recovery, historical calibration reports, adjudication, decision explanations, CI reporting, SDK export, and retention dependency/race behavior. The trace acceptance fixture delivers 10,000 unique spans plus 1,000 duplicates in seeded random order and verifies exactly 10,000 stored spans with correct parent links.
 
 Migration tests require `LLM_EVAL_TEST_DATABASE_URL`. They create and remove a unique temporary schema for upgrade, backfill, default, and downgrade checks; they never drop or recreate the `public` schema. Missing test configuration is an error, not a skip.
 
@@ -263,6 +316,7 @@ The frontend uses Next.js 16, strict TypeScript, server-only API actions, and Vi
 | `frontend/app/` | Workbench pages and dynamic report routes. |
 | `frontend/lib/` | Server-only API client, encrypted sessions, validation, and governed evidence projections. |
 | `cli/src/llm_eval_ci/` | Evaluation contract, HTTP client, polling, exit codes, and safe report rendering. |
+| `sdk/python/` | Asynchronous instrumentation SDK, optional FastAPI integration, tests, and 20-RPS overhead benchmark. |
 | `.github/actions/eval-gate/` | Composite GitHub Action. |
 | `scripts/demo.py` | Deterministic 200-case worked-release generator. |
 | `docker/postgres/init.sql` | Fresh-volume local role, database, and pgvector initialization. |
@@ -280,6 +334,6 @@ The frontend uses Next.js 16, strict TypeScript, server-only API actions, and Vi
 
 ## Current boundaries
 
-This is a single-operator, self-hosted implementation slice, not a public multi-tenant SaaS or a general-purpose APM. Evidence-backed calibration runs and blinded double-review collection are not implemented: bare-label creation is removed, historical approval is disabled, and nuance checks fail closed. Instrumentation SDKs and the 20-rps overhead benchmark, MCP, retention purge/tombstones, and pgvector near-duplicate warnings are also not implemented. The external `llm-gateway` is not bundled.
+This is a single-operator, self-hosted implementation slice, not a public multi-tenant SaaS or a general-purpose APM. Evidence-backed calibration runs and blinded double-review collection are not implemented: bare-label creation is removed, historical approval is disabled, and nuance checks fail closed. MCP and pgvector near-duplicate warnings remain unimplemented, and the external `llm-gateway` is not bundled. Retention expiry is a one-shot worker that requires an external schedule; purge uses exclusive per-tenant administrative locks. SDK benchmark results are host-dependent microbenchmarks, not production latency guarantees.
 
 The full target contract and non-goals are in [docs/SPEC.md](docs/SPEC.md). Private portfolio project; specification status: Draft v1.

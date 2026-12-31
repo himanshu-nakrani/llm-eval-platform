@@ -23,6 +23,8 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://llm_eval_app:llm_eval_app@db:5432/llm_eval
       LLM_EVAL_API_KEYS: '{"local-demo-key":{"tenant_id":"demo","roles":["reviewer","reader"]}}'
+      PAYLOAD_TTL_DAYS: "7"
+      TRACE_TTL_DAYS: "30"
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
