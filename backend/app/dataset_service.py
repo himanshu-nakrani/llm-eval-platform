@@ -365,6 +365,13 @@ def _sanitize_manifest(
                 "Sanitized case content has an invalid shape",
                 "invalid_case_content",
             )
+        output_schema = sanitized["expected"].get("output_schema")
+        if output_schema is not None and output_schema_definition_errors(output_schema):
+            raise APIError(
+                422,
+                "invalid_output_schema",
+                "Expected output schema must be a valid local JSON Schema",
+            )
         dropped_fields += first_pass.dropped_fields + second_pass.dropped_fields
         redacted_fields += first_pass.redacted_fields + second_pass.redacted_fields
         prepared.append(

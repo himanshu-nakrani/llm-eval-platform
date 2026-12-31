@@ -14,8 +14,9 @@ from typing import Any
 
 from jsonschema import validators
 from jsonschema.exceptions import SchemaError
-from referencing import Registry
-from referencing.exceptions import Unresolvable
+from referencing import Registry, Resource
+from referencing.exceptions import CannotDetermineSpecification, Unresolvable
+from referencing.jsonschema import DRAFT202012, UnknownDialect, specification_with
 
 from app.privacy import contains_sensitive_text
 
@@ -173,15 +174,199 @@ def _local_schema_references(value: Any) -> bool:
     return True
 
 
-def output_schema_definition_errors(schema: Any) -> list[str]:
-    """Return a safe category when a schema is invalid or non-local."""
+_CONSUMING_SCHEMA_KEYS = frozenset(
+    {
+        "additionalItems",
+        "additionalProperties",
+        "contains",
+        "contentSchema",
+        "items",
+        "patternProperties",
+        "prefixItems",
+        "properties",
+        "propertyNames",
+        "unevaluatedItems",
+        "unevaluatedProperties",
+    }
+)
+_NONCONSUMING_SCHEMA_KEYS = frozenset(
+    {
+        "allOf",
+        "anyOf",
+        "dependencies",
+        "dependentSchemas",
+        "else",
+        "extends",
+        "if",
+        "not",
+        "oneOf",
+        "then",
+    }
+)
+_SCHEMA_MAP_KEYS = frozenset(
+    {"$defs", "definitions", "dependencies", "dependentSchemas", "patternProperties", "properties"}
+)
+_SCHEMA_LIST_KEYS = frozenset({"allOf", "anyOf", "oneOf", "prefixItems"})
+_SCHEMA_DEFINITION_KEYS = frozenset({"$defs", "definitions"})
 
-    if not isinstance(schema, Mapping) or not _local_schema_references(schema):
+
+def _local_schema_graph_is_valid(schema: Mapping[str, Any], validator_type: Any) -> bool:
+    """Resolve local refs and reject cycles which never descend into instance data.
+
+    The graph contains schema-containment edges and reference edges.  Edges for
+    keywords such as ``properties`` and ``items`` consume instance data and are
+    therefore omitted from the cycle graph.  Definition containers are walked
+    but are not application edges: a definition is only applied when referenced.
+    """
+
+    dialect = validator_type.META_SCHEMA.get(
+        "$id",
+        validator_type.META_SCHEMA.get(
+            "id", validator_type.META_SCHEMA.get("$schema", "")
+        ),
+    )
+    specification = specification_with(dialect, default=DRAFT202012)
+    root_resource = Resource(contents=schema, specification=specification)
+    root_resolver = Registry().resolver_with_root(root_resource)
+
+    nodes: list[Mapping[str, Any]] = []
+    node_ids: dict[int, int] = {}
+    references: list[tuple[int, str, Any]] = []
+    # Only edges which do not consume instance data are retained.  A cycle in
+    # this graph is necessarily non-productive; cycles through a consuming
+    # edge are valid recursive schemas.
+    edges: list[list[int]] = []
+
+    def add_node(value: Mapping[str, Any], resolver: Any) -> tuple[int, bool]:
+        identity = id(value)
+        existing = node_ids.get(identity)
+        if existing is not None:
+            return existing, False
+        index = len(nodes)
+        node_ids[identity] = index
+        nodes.append(value)
+        edges.append([])
+        return index, True
+
+    def visit_schema(
+        value: Any,
+        resolver: Any,
+        parent: int | None = None,
+        *,
+        consumes: bool = False,
+        connect: bool = True,
+    ) -> None:
+        if not isinstance(value, Mapping):
+            return
+        # A nested $id changes the base URI for local references.  Resource
+        # uses the same dialect as the validator and never retrieves anything.
+        resource = Resource(contents=value, specification=specification)
+        resolver = resolver.in_subresource(resource)
+        index, is_new = add_node(value, resolver)
+        if parent is not None and connect and not consumes:
+            edges[parent].append(index)
+        if not is_new:
+            return
+        for key, child in value.items():
+            if key in _REFERENCE_KEYS:
+                if isinstance(child, str):
+                    references.append((index, child, resolver))
+                continue
+            if key in _SCHEMA_DEFINITION_KEYS:
+                if isinstance(child, Mapping):
+                    for definition in child.values():
+                        # Definitions are not applied merely by being present.
+                        visit_schema(definition, resolver, connect=False)
+                continue
+            if key not in _CONSUMING_SCHEMA_KEYS and key not in _NONCONSUMING_SCHEMA_KEYS:
+                # Annotation values such as const/default/enum are instance
+                # data, not schema positions, even when they contain a "$ref"
+                # shaped object.
+                continue
+
+            consumes_instance = key in _CONSUMING_SCHEMA_KEYS
+            if key in _SCHEMA_MAP_KEYS:
+                if isinstance(child, Mapping):
+                    for subschema in child.values():
+                        visit_schema(
+                            subschema, resolver, index, consumes=consumes_instance
+                        )
+            elif key in _SCHEMA_LIST_KEYS or isinstance(child, list):
+                if isinstance(child, list):
+                    for subschema in child:
+                        visit_schema(
+                            subschema, resolver, index, consumes=consumes_instance
+                        )
+                else:
+                    visit_schema(child, resolver, index, consumes=consumes_instance)
+            else:
+                visit_schema(child, resolver, index, consumes=consumes_instance)
+
+    visit_schema(schema, root_resolver)
+
+    # Resolving can discover a schema in an otherwise unknown keyword.  Walk
+    # such targets too, and process any references they contain.
+    reference_index = 0
+    while reference_index < len(references):
+        source, reference, resolver = references[reference_index]
+        reference_index += 1
+        resolved = resolver.lookup(reference)
+        target = resolved.contents
+        if not isinstance(target, (Mapping, bool)):
+            return False
+        target_id = node_ids.get(id(target)) if isinstance(target, Mapping) else None
+        if isinstance(target, Mapping) and target_id is None:
+            visit_schema(target, resolved.resolver, connect=False)
+            target_id = node_ids.get(id(target))
+        if target_id is not None:
+            edges[source].append(target_id)
+
+    # Iterative DFS avoids turning a deeply nested but otherwise valid schema
+    # into a RecursionError during definition validation.
+    state = [0] * len(nodes)
+    for start in range(len(nodes)):
+        if state[start] != 0:
+            continue
+        state[start] = 1
+        stack = [(start, 0)]
+        while stack:
+            node, edge_index = stack[-1]
+            if edge_index >= len(edges[node]):
+                state[node] = 2
+                stack.pop()
+                continue
+            target = edges[node][edge_index]
+            stack[-1] = (node, edge_index + 1)
+            if state[target] == 1:
+                return False
+            if state[target] == 0:
+                state[target] = 1
+                stack.append((target, 0))
+    return True
+
+
+def output_schema_definition_errors(schema: Any) -> list[str]:
+    """Return a safe category when a schema is invalid, non-local, or unresolvable."""
+
+    if not isinstance(schema, Mapping):
         return ["output:schema"]
     try:
+        if not _local_schema_references(schema):
+            return ["output:schema"]
         validator_type = validators.validator_for(schema)
         validator_type.check_schema(schema)
-    except (SchemaError, Unresolvable):
+        if not _local_schema_graph_is_valid(schema, validator_type):
+            return ["output:schema"]
+    except (
+        CannotDetermineSpecification,
+        KeyError,
+        RecursionError,
+        SchemaError,
+        TypeError,
+        UnknownDialect,
+        Unresolvable,
+        ValueError,
+    ):
         return ["output:schema"]
     return []
 
@@ -203,7 +388,7 @@ def validate_output_schema(output: Any, schema: Mapping[str, Any]) -> list[str]:
             if not isinstance(category, str) or _SAFE_IDENTIFIER.fullmatch(category) is None:
                 category = "validation"
             errors.append(f"output:{category}")
-    except (SchemaError, Unresolvable):
+    except (RecursionError, SchemaError, Unresolvable):
         return ["output:schema"]
     return list(dict.fromkeys(errors))
 
@@ -252,7 +437,8 @@ def _tool_calls(
         raw = []
     # Tool calls come first so their established ordering and argument
     # comparisons remain unchanged when an adapter also emits spans.
-    calls = [call for call in raw if isinstance(call, Mapping)]
+    structured_calls = [call for call in raw if isinstance(call, Mapping)]
+    calls = list(structured_calls)
     tool_names: set[str] = set()
     for key in ("allowed_tools", "forbidden_tools"):
         values = expected.get(key, []) or []
@@ -271,6 +457,7 @@ def _tool_calls(
     spans = output.get("spans", [])
     if not isinstance(spans, Sequence) or isinstance(spans, (str, bytes, bytearray)):
         return calls
+    seen_span_calls: list[Mapping[str, Any]] = []
     for span in spans:
         if not isinstance(span, Mapping):
             continue
@@ -287,9 +474,23 @@ def _tool_calls(
         )
         if not tool_like:
             continue
-        if any(_same_tool_call(span, call) for call in calls):
+        # Only structured calls are representation duplicates.  Comparing
+        # with the accumulating list would erase repeated real no-ID calls.
+        if any(_same_tool_call(span, call) for call in structured_calls):
+            continue
+        span_id = _span_id(span)
+        # Only an exact identified duplicate may be collapsed.  In particular,
+        # never compare payloads against the accumulating calls list: repeated
+        # no-ID spans and changed calls with the same ID can be real side effects.
+        if span_id and any(
+            _same_tool_call(span, previous)
+            and _call_arguments(span) == _call_arguments(previous)
+            for previous in seen_span_calls
+        ):
             continue
         calls.append(span)
+        if span_id:
+            seen_span_calls.append(span)
     return calls
 
 

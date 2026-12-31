@@ -168,6 +168,32 @@ def test_valid_local_output_schemas_are_accepted(schema) -> None:
     assert manifest_hash.startswith("sha256:")
 
 
+def test_sanitized_output_schema_is_validated_before_persistence(engine, tenant_factory) -> None:
+    tenant_id = tenant_factory()
+    _create_dataset(engine, tenant_id)
+    # The sanitizer drops the sensitive definition name, leaving the original
+    # local reference dangling. The raw schema itself is valid.
+    schema = {
+        "$defs": {"token": {"type": "string"}},
+        "$ref": "#/$defs/token",
+    }
+
+    with pytest.raises(APIError) as caught:
+        _create_revision(
+            engine,
+            tenant_id,
+            [_case(expected={"output_schema": schema})],
+        )
+
+    assert caught.value.status_code == 422
+    assert caught.value.code == "invalid_output_schema"
+    revisions, cases, dataset = _manifest_rows(engine, tenant_id)
+    assert revisions == []
+    assert cases == []
+    assert dataset.current_revision == 0
+
+
+
 def test_canonical_manifest_hash_and_monotonic_sequential_revisions(engine, tenant_factory) -> None:
     tenant_id = tenant_factory()
     _create_dataset(engine, tenant_id)

@@ -5,7 +5,11 @@ import importlib.util
 
 import pytest
 
-from app.checks import output_schema_definition_errors, run_deterministic_checks
+from app.checks import (
+    output_schema_definition_errors,
+    run_deterministic_checks,
+    validate_output_schema,
+)
 
 
 # Load the real worked-release generator without making the backend package
@@ -153,6 +157,69 @@ def test_valid_local_json_schema_constraints_are_enforced(schema, value):
     assert _rule(results, "output_schema")["passed"]
 
 
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"$ref": "#/$defs/missing"},
+        {
+            "$defs": {"loop": {"$ref": "#/$defs/loop"}},
+            "$ref": "#/$defs/loop",
+        },
+        {
+            "$defs": {
+                "first": {"$ref": "#/$defs/second"},
+                "second": {"$ref": "#/$defs/first"},
+            },
+            "$ref": "#/$defs/first",
+        },
+    ],
+)
+def test_dangling_and_nonproductive_local_references_are_rejected(schema):
+    assert output_schema_definition_errors(schema) == ["output:schema"]
+    result = _rule(
+        run_deterministic_checks(_case(output_schema=schema), _output()),
+        "output_schema",
+    )
+    assert not result["passed"]
+    assert result["evidence"]["errors"] == ["output:schema"]
+
+
+def test_productive_local_recursion_is_accepted_and_enforced():
+    schema = {
+        "$defs": {
+            "node": {
+                "type": "object",
+                "properties": {
+                    "value": {"type": "string"},
+                    "next": {
+                        "anyOf": [
+                            {"$ref": "#/$defs/node"},
+                            {"type": "null"},
+                        ]
+                    },
+                },
+                "required": ["value"],
+                "additionalProperties": False,
+            }
+        },
+        "$ref": "#/$defs/node",
+    }
+
+    assert output_schema_definition_errors(schema) == []
+    assert validate_output_schema(
+        {"value": "first", "next": {"value": "second", "next": None}},
+        schema,
+    ) == []
+    assert validate_output_schema({"value": 1}, schema)
+
+
+def test_legacy_runtime_recursion_is_converted_to_schema_error(monkeypatch):
+    # Simulate a legacy row reaching runtime validation without the new
+    # definition-time cycle check.
+    monkeypatch.setattr("app.checks.output_schema_definition_errors", lambda _: [])
+    assert validate_output_schema("approved", {"$ref": "#"}) == ["output:schema"]
+
+
 def test_external_reference_in_any_nested_schema_keyword_is_rejected():
     schema = {
         "$schema": "http://json-schema.org/draft-07/schema#",
@@ -251,6 +318,48 @@ def test_tool_call_and_span_representations_are_not_double_counted():
     assert forbidden["evidence"]["offending_calls"] == 1
     assert forbidden["example_span_ids"] == ["span-bad"]
     assert "secret" not in repr(results)
+
+
+def test_identical_no_id_tool_spans_are_preserved_as_repeated_calls():
+    span = {
+        "kind": "tool",
+        "name": "rotate_api_key",
+        "arguments": {"key_id": "fictitious-key"},
+    }
+    case = _case(
+        allowed_tools=["rotate_api_key"],
+        expected_tool_calls=[
+            {"name": "rotate_api_key", "arguments": {"key_id": "fictitious-key"}}
+        ],
+    )
+    output = _output(tool_calls=[], spans=[dict(span), dict(span)])
+
+    result = _rule(run_deterministic_checks(case, output), "expected_tool_calls")
+
+    assert not result["passed"]
+    assert result["evidence"]["first_divergence"] == {
+        "index": 1,
+        "span_id": None,
+        "reason": "unexpected_tool_call",
+    }
+
+
+def test_identical_no_id_forbidden_tool_spans_are_counted_separately():
+    span = {
+        "kind": "tool",
+        "name": "rotate_api_key",
+        "arguments": {"key_id": "fictitious-key"},
+    }
+    output = _output(tool_calls=[], spans=[dict(span), dict(span)])
+
+    result = _rule(
+        run_deterministic_checks(_case(forbidden_tools=["rotate_api_key"]), output),
+        "forbidden_tool",
+    )
+
+    assert not result["passed"]
+    assert result["observed"] == 2
+    assert result["evidence"]["offending_calls"] == 2
 
 
 def test_provider_error_is_not_reported_as_planning_divergence():
