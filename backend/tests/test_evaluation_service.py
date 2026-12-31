@@ -814,7 +814,7 @@ def test_unapproved_http_forbidden_checks_block_without_identifiers(engine, monk
         _cleanup(engine, tenant_id)
 
 
-def test_latest_calibration_kill_switch_and_nonmandatory_gap(engine, monkeypatch):
+def test_historical_calibration_report_stays_disabled_and_nonmandatory_gap(engine, monkeypatch):
     tenant_id = f"calibration-gate-{uuid4().hex}"
     monkeypatch.setattr(service, "get_engine", lambda: engine)
     case = _small_case()

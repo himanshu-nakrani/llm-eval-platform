@@ -7,10 +7,8 @@ import pytest
 from sqlalchemy.orm import Session
 
 from app.calibration_service import (
-    automated_quality_enabled,
     calibration_to_dict,
     compute_calibration_metrics,
-    create_calibration,
     latest_calibration,
     split_examples,
 )
@@ -41,6 +39,31 @@ def _flip(example: dict[str, str]) -> dict[str, str]:
         "fail" if example["expected"] == "pass" else "pass"
     )
     return changed
+
+
+def _historical_calibration() -> Calibration:
+    return Calibration(
+        tenant_id="tenant-a",
+        id="calibration-historical",
+        grader_revision="grader-v3",
+        rubric_revision=7,
+        baseline_prompt_revision="prompt-baseline-1",
+        candidate_prompt_revision="prompt-candidate-1",
+        sample_size=100,
+        held_out_agreement=0.95,
+        metrics={"automated_quality_approval": True, "held_out_agreement": 0.95},
+        created_by="historical-reviewer",
+    )
+
+
+def _pins() -> dict[str, object]:
+    return {
+        "tenant_id": "tenant-a",
+        "grader_revision": "grader-v3",
+        "rubric_revision": 7,
+        "baseline_prompt_revision": "prompt-baseline-1",
+        "candidate_prompt_revision": "prompt-candidate-1",
+    }
 
 
 def test_split_is_exact_order_independent_and_disjoint_at_hash_boundary() -> None:
@@ -124,7 +147,7 @@ def test_agreement_confusion_matrix_and_per_category_math() -> None:
         assert metrics[f"{split_name}_agreement"] == expected_agreement
 
 
-def test_held_out_agreement_kill_switch_and_inclusive_threshold() -> None:
+def test_held_out_agreement_math_and_inclusive_threshold() -> None:
     original = _examples()
     for example in original:
         example["predicted"] = example["expected"]
@@ -148,179 +171,71 @@ def test_held_out_agreement_kill_switch_and_inclusive_threshold() -> None:
     assert threshold_metrics["automated_quality_approval"] is True
 
 
-def test_create_calibration_appends_pinned_audit_row() -> None:
-    session = Mock(spec=Session)
-    calibration = create_calibration(
-        session,
-        tenant_id="tenant-a",
-        created_by="reviewer-server-resolved",
-        grader_revision="grader-v3",
-        rubric_revision=7,
-        baseline_prompt_revision="prompt-baseline-1",
-        candidate_prompt_revision="prompt-candidate-1",
-        examples=_examples(),
-    )
-
-    session.add.assert_called_once_with(calibration)
-    session.flush.assert_called_once_with()
-    assert calibration.tenant_id == "tenant-a"
-    assert calibration.created_by == "reviewer-server-resolved"
-    assert calibration.grader_revision == "grader-v3"
-    assert calibration.rubric_revision == 7
-    assert calibration.sample_size == 100
-    assert calibration.held_out_agreement == calibration.metrics["held_out_agreement"]
-
-
-def test_missing_or_degraded_latest_calibration_fails_closed() -> None:
+def test_missing_latest_calibration_returns_none() -> None:
     session = Mock(spec=Session)
     session.scalar.return_value = None
-    assert latest_calibration(
-        session,
-        tenant_id="tenant-a",
-        grader_revision="missing",
-        rubric_revision=1,
-        baseline_prompt_revision="prompt-baseline-1",
-        candidate_prompt_revision="prompt-candidate-1",
-    ) is None
-    assert automated_quality_enabled(
-        session=session,
-        tenant_id="tenant-a",
-        grader_revision="missing",
-        rubric_revision=1,
-        baseline_prompt_revision="prompt-baseline-1",
-        candidate_prompt_revision="prompt-candidate-1",
-    ) is False
 
-    session.scalar.return_value = Calibration(
-        tenant_id="tenant-a",
-        id="calibration-degraded",
-        grader_revision="grader-v3",
-        rubric_revision=7,
-        baseline_prompt_revision="prompt-baseline-1",
-        candidate_prompt_revision="prompt-candidate-1",
-        sample_size=100,
-        held_out_agreement=0.84,
-        metrics={"automated_quality_approval": True},
-        created_by="reviewer",
-    )
-    assert automated_quality_enabled(
-        session=session,
-        tenant_id="tenant-a",
-        grader_revision="grader-v3",
-        rubric_revision=7,
-        baseline_prompt_revision="prompt-baseline-1",
-        candidate_prompt_revision="prompt-candidate-1",
-    ) is False
-
-    session.scalar.return_value.held_out_agreement = 0.95
-    session.scalar.return_value.metrics = {"automated_quality_approval": True}
-    assert automated_quality_enabled(
-        session=session,
-        tenant_id="tenant-a",
-        grader_revision="grader-v3",
-        rubric_revision=7,
-        baseline_prompt_revision="prompt-baseline-1",
-        candidate_prompt_revision="prompt-candidate-1",
-    ) is True
-
-    session.scalar.return_value.metrics = {}
-    assert automated_quality_enabled(
-        session=session,
-        tenant_id="tenant-a",
-        grader_revision="grader-v3",
-        rubric_revision=7,
-        baseline_prompt_revision="prompt-baseline-1",
-        candidate_prompt_revision="prompt-candidate-1",
-    ) is False
+    assert latest_calibration(session, **_pins()) is None
 
 
-def test_prompt_pair_is_persisted_exactly_matched_and_returned() -> None:
-    session = Mock(spec=Session)
-    examples = _examples()
-    for example in examples:
-        example["predicted"] = example["expected"]
-    calibration = create_calibration(
-        session,
-        tenant_id="tenant-a",
-        created_by="reviewer-server-resolved",
-        grader_revision="grader-v3",
-        rubric_revision=7,
-        baseline_prompt_revision="prompt-baseline-1",
-        candidate_prompt_revision="prompt-candidate-1",
-        examples=examples,
-    )
-
-    assert calibration.baseline_prompt_revision == "prompt-baseline-1"
-    assert calibration.candidate_prompt_revision == "prompt-candidate-1"
-    assert calibration_to_dict(calibration)["baseline_prompt_revision"] == (
-        "prompt-baseline-1"
-    )
-    assert calibration_to_dict(calibration)["candidate_prompt_revision"] == (
-        "prompt-candidate-1"
-    )
-
-    session.scalar.return_value = calibration
-    pins = {
-        "tenant_id": "tenant-a",
-        "grader_revision": "grader-v3",
-        "rubric_revision": 7,
-        "baseline_prompt_revision": "prompt-baseline-1",
-        "candidate_prompt_revision": "prompt-candidate-1",
+def test_historical_high_agreement_report_is_disabled_without_rewriting_metrics() -> None:
+    raw_metrics = {
+        "automated_quality_approval": True,
+        "held_out_agreement": 1.0,
+        "split_ids": {"calibration": ["old-1"], "held_out": ["old-2"]},
     }
-    assert latest_calibration(session, **pins) is calibration
-    assert automated_quality_enabled(session=session, **pins) is True
-    assert latest_calibration(
-        session, **{**pins, "candidate_prompt_revision": "prompt-candidate-2"}
-    ) is None
-    assert automated_quality_enabled(
-        session=session, **{**pins, "baseline_prompt_revision": "prompt-baseline-2"}
-    ) is False
-
-    # Even a broken/legacy query double cannot make an unpinned row approve
-    # automation: NULL prompt pins never compare equal to an exact prompt pair.
-    session.scalar.return_value = Calibration(
+    calibration = Calibration(
         tenant_id="tenant-a",
-        id="calibration-legacy",
+        id="calibration-historical-high",
         grader_revision="grader-v3",
         rubric_revision=7,
+        baseline_prompt_revision="prompt-baseline-1",
+        candidate_prompt_revision="prompt-candidate-1",
         sample_size=100,
         held_out_agreement=1.0,
-        metrics={"automated_quality_approval": True},
-        created_by="reviewer",
+        metrics=raw_metrics,
+        created_by="historical-reviewer",
     )
-    assert automated_quality_enabled(session=session, **pins) is False
-    assert calibration_to_dict(session.scalar.return_value)["automated_quality_approval"] is False
 
-    session.scalar.return_value.baseline_prompt_revision = "prompt-baseline-1"
-    session.scalar.return_value.candidate_prompt_revision = "prompt-candidate-1"
-    assert calibration_to_dict(session.scalar.return_value)["automated_quality_approval"] is True
+    body = calibration_to_dict(calibration)
+
+    assert body["automated_quality_approval"] is False
+    assert body["approval_reason"] == "calibration_evidence_required"
+    assert body["metrics"] is raw_metrics
+    assert body["metrics"]["automated_quality_approval"] is True
+
+    calibration.metrics = {}
+    calibration.held_out_agreement = 0.2
+    assert calibration_to_dict(calibration)["automated_quality_approval"] is False
+    assert calibration_to_dict(calibration)["approval_reason"] == (
+        "calibration_evidence_required"
+    )
+
+
+def test_prompt_pair_and_all_other_pins_are_exactly_matched() -> None:
+    session = Mock(spec=Session)
+    calibration = _historical_calibration()
+    session.scalar.return_value = calibration
+    pins = _pins()
+
+    assert latest_calibration(session, **pins) is calibration
+    body = calibration_to_dict(calibration)
+    assert body["baseline_prompt_revision"] == "prompt-baseline-1"
+    assert body["candidate_prompt_revision"] == "prompt-candidate-1"
+
+    for override in (
+        {"grader_revision": "grader-v4"},
+        {"rubric_revision": 8},
+        {"baseline_prompt_revision": "prompt-baseline-2"},
+        {"candidate_prompt_revision": "prompt-candidate-2"},
+    ):
+        assert latest_calibration(session, **{**pins, **override}) is None
 
 
 def test_latest_calibration_rejects_a_cross_tenant_row() -> None:
     session = Mock(spec=Session)
-    session.scalar.return_value = Calibration(
-        tenant_id="tenant-b",
-        id="calibration-other-tenant",
-        grader_revision="grader-v3",
-        rubric_revision=7,
-        sample_size=100,
-        held_out_agreement=1.0,
-        metrics={"automated_quality_approval": True},
-        created_by="reviewer",
-    )
-    assert latest_calibration(
-        session,
-        tenant_id="tenant-a",
-        grader_revision="grader-v3",
-        rubric_revision=7,
-        baseline_prompt_revision="prompt-baseline-1",
-        candidate_prompt_revision="prompt-candidate-1",
-    ) is None
-    assert automated_quality_enabled(
-        session=session,
-        tenant_id="tenant-a",
-        grader_revision="grader-v3",
-        rubric_revision=7,
-        baseline_prompt_revision="prompt-baseline-1",
-        candidate_prompt_revision="prompt-candidate-1",
-    ) is False
+    calibration = _historical_calibration()
+    calibration.tenant_id = "tenant-b"
+    session.scalar.return_value = calibration
+
+    assert latest_calibration(session, **_pins()) is None

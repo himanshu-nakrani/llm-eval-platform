@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 import hashlib
-import math
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
-from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -136,52 +134,6 @@ def compute_calibration_metrics(
     }
 
 
-def create_calibration(
-    session: Session,
-    *,
-    tenant_id: str,
-    created_by: str,
-    grader_revision: str,
-    rubric_revision: int,
-    baseline_prompt_revision: str,
-    candidate_prompt_revision: str,
-    examples: Sequence[Example],
-) -> Calibration:
-    """Append a calibration row; the caller owns the transaction boundary."""
-
-    if not isinstance(grader_revision, str) or not grader_revision.strip():
-        raise ValueError("A grader revision is required")
-    if (
-        isinstance(rubric_revision, bool)
-        or not isinstance(rubric_revision, int)
-        or rubric_revision < 0
-    ):
-        raise ValueError("A non-negative rubric revision is required")
-    if not isinstance(created_by, str) or not created_by:
-        raise ValueError("A server-resolved creator is required")
-    if not _valid_prompt_revision(baseline_prompt_revision) or not _valid_prompt_revision(
-        candidate_prompt_revision
-    ):
-        raise ValueError("Baseline and candidate prompt revisions are required")
-
-    metrics = compute_calibration_metrics(tenant_id, examples)
-    calibration = Calibration(
-        tenant_id=tenant_id,
-        id=f"calibration_{uuid4().hex}",
-        grader_revision=grader_revision,
-        rubric_revision=rubric_revision,
-        baseline_prompt_revision=baseline_prompt_revision,
-        candidate_prompt_revision=candidate_prompt_revision,
-        sample_size=CALIBRATION_SAMPLE_SIZE,
-        held_out_agreement=metrics["held_out_agreement"],
-        metrics=metrics,
-        created_by=created_by,
-    )
-    session.add(calibration)
-    session.flush()
-    return calibration
-
-
 def latest_calibration(
     session: Session,
     *,
@@ -222,48 +174,6 @@ def latest_calibration(
     return calibration
 
 
-def _automated_approval(calibration: Calibration) -> bool:
-    """Return approval only for well-formed, exactly prompt-pinned evidence."""
-
-    if not _valid_prompt_revision(
-        calibration.baseline_prompt_revision
-    ) or not _valid_prompt_revision(calibration.candidate_prompt_revision):
-        return False
-    held_out_agreement = calibration.held_out_agreement
-    if (
-        isinstance(held_out_agreement, bool)
-        or not isinstance(held_out_agreement, (int, float))
-        or not math.isfinite(held_out_agreement)
-        or not 0 <= held_out_agreement <= 1
-        or held_out_agreement < AUTOMATED_QUALITY_THRESHOLD
-        or not isinstance(calibration.metrics, Mapping)
-    ):
-        return False
-    return calibration.metrics.get("automated_quality_approval") is True
-
-
-def automated_quality_enabled(
-    *,
-    session: Session,
-    tenant_id: str,
-    grader_revision: str,
-    rubric_revision: int,
-    baseline_prompt_revision: str | None,
-    candidate_prompt_revision: str | None,
-) -> bool:
-    """Fail closed when calibration is missing, malformed, or below threshold."""
-
-    calibration = latest_calibration(
-        session,
-        tenant_id=tenant_id,
-        grader_revision=grader_revision,
-        rubric_revision=rubric_revision,
-        baseline_prompt_revision=baseline_prompt_revision,
-        candidate_prompt_revision=candidate_prompt_revision,
-    )
-    return calibration is not None and _automated_approval(calibration)
-
-
 def calibration_to_dict(calibration: Calibration) -> dict[str, Any]:
     created_at = calibration.created_at
     if isinstance(created_at, datetime):
@@ -283,7 +193,8 @@ def calibration_to_dict(calibration: Calibration) -> dict[str, Any]:
         "sample_size": calibration.sample_size,
         "held_out_agreement": calibration.held_out_agreement,
         "metrics": calibration.metrics,
-        "automated_quality_approval": _automated_approval(calibration),
+        "automated_quality_approval": False,
+        "approval_reason": "calibration_evidence_required",
         "created_by": calibration.created_by,
         "created_at": created_at_value,
     }

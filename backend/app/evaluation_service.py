@@ -7,7 +7,6 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import math
-import os
 import re
 from typing import Annotated, Any, Literal, Mapping, Sequence
 from urllib.parse import urlsplit
@@ -20,11 +19,10 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from app.checks import CRITICAL_RULES, run_deterministic_checks
-from app.calibration_service import automated_quality_enabled, latest_calibration
+from app.calibration_service import latest_calibration
 from app.database import get_engine
 from app.errors import APIError
 from app.fixture_service import get_fixture, store_fixture
-from app.grader_service import grade_pair
 from app.idempotency import canonical_request_hash
 from app.models import (
     CaseExecution,
@@ -348,8 +346,8 @@ _EVIDENCE_REASON_VALUES = frozenset(
         "grader_not_configured", "provider_needs_review", "missing_evidence",
         "invalid_evidence", "invalid_response", "invalid_grader_request",
         "invalid_grader_configuration", "provider_timeout", "provider_http_error",
-        "calibration_required", "calibration_degraded", "governed_output_required",
-        "grader_spend_cap", "model_pair_incomplete", "model_check_failed",
+        "calibration_required", "calibration_degraded", "calibration_evidence_required",
+        "governed_output_required", "grader_spend_cap", "model_pair_incomplete", "model_check_failed",
         "matched", "mismatched",
     }
 )
@@ -718,10 +716,6 @@ def _prompt_revisions(run: EvalRun) -> tuple[str | None, str | None]:
 
 
 _MODEL_CHECK_RULES = frozenset({"nuance_checks", "model_checks"})
-_GRADER_NO_HTTP_REASONS = frozenset(
-    {"grader_not_configured", "invalid_grader_configuration", "invalid_grader_request"}
-)
-DEFAULT_GRADER_MAX_CALLS_PER_RUN = 1000
 
 
 def _model_checks_required(case: CaseVersion) -> bool:
@@ -1278,42 +1272,6 @@ def _append_model_pair(
     session.flush()
 
 
-def _grader_call_cap() -> int:
-    raw = os.environ.get("EVAL_GRADER_MAX_CALLS_PER_RUN")
-    if raw is None:
-        return DEFAULT_GRADER_MAX_CALLS_PER_RUN
-    try:
-        value = int(raw)
-    except (TypeError, ValueError):
-        return 0
-    return value if value > 0 and str(value) == raw.strip() else 0
-
-
-def _attempted_grader_call(results: Mapping[str, Mapping[str, Any]]) -> bool:
-    """The grader client fails closed before HTTP for these fixed reasons."""
-
-    for arm in ("baseline", "candidate"):
-        result = results.get(arm) or {}
-        evidence = result.get("evidence")
-        evidence = evidence if isinstance(evidence, Mapping) else {}
-        if result.get("status") == "complete" or evidence.get("reason") not in _GRADER_NO_HTTP_REASONS:
-            return True
-    return False
-
-
-def _model_call_ids(scores: Sequence[Score]) -> set[str]:
-    call_ids: set[str] = set()
-    for score in scores:
-        if score.check_kind != "model" or not isinstance(score.evidence, Mapping):
-            continue
-        if score.evidence.get("attempted") is not True:
-            continue
-        call_id = score.evidence.get("grader_call_id")
-        if isinstance(call_id, str) and call_id:
-            call_ids.add(call_id)
-    return call_ids
-
-
 def _grade_model_pairs(session: Session, *, tenant_id: str, run_id: str) -> None:
     # End the discovery read transaction before taking per-pair run locks.
     with session.begin():
@@ -1413,74 +1371,12 @@ def _grade_model_pairs(session: Session, *, tenant_id: str, run_id: str) -> None
                 )
                 continue
 
-            baseline_prompt_revision, candidate_prompt_revision = _prompt_revisions(
-                locked_run
-            )
-            if not automated_quality_enabled(
-                session=session,
-                tenant_id=tenant_id,
-                grader_revision=locked_run.grader_revision,
-                rubric_revision=locked_run.rubric_revision,
-                baseline_prompt_revision=baseline_prompt_revision,
-                candidate_prompt_revision=candidate_prompt_revision,
-            ):
-                calibration = latest_calibration(
-                    session,
-                    tenant_id=tenant_id,
-                    grader_revision=locked_run.grader_revision,
-                    rubric_revision=locked_run.rubric_revision,
-                    baseline_prompt_revision=baseline_prompt_revision,
-                    candidate_prompt_revision=candidate_prompt_revision,
-                )
-                reason = "calibration_required" if calibration is None else "calibration_degraded"
-                _append_model_pair(
-                    session,
-                    run=locked_run,
-                    case=case,
-                    executions=executions_by_arm,
-                    results=_model_pair_review(reason),
-                )
-                continue
-
-            call_ids = _model_call_ids(_load_scores(session, tenant_id, run_id))
-            if len(call_ids) >= _grader_call_cap():
-                _append_model_pair(
-                    session,
-                    run=locked_run,
-                    case=case,
-                    executions=executions_by_arm,
-                    results=_model_pair_review("grader_spend_cap"),
-                )
-                continue
-
-            call_id = uuid4().hex
-            case_mapping = {
-                "run_id": run_id,
-                "id": case.id,
-                "input": case.input,
-                "expected": case.expected,
-                "permitted_refs": case.permitted_refs,
-                "rubric_revision": locked_run.rubric_revision,
-            }
-            try:
-                results = grade_pair(
-                    tenant_id=tenant_id,
-                    case=case_mapping,
-                    baseline_output=outputs["baseline"],
-                    candidate_output=outputs["candidate"],
-                    grader_revision=locked_run.grader_revision,
-                    rubric_revision=locked_run.rubric_revision,
-                )
-            except Exception:
-                results = _model_pair_review("provider_error")
             _append_model_pair(
                 session,
                 run=locked_run,
                 case=case,
                 executions=executions_by_arm,
-                results=results,
-                call_id=call_id,
-                attempted=_attempted_grader_call(results),
+                results=_model_pair_review("calibration_evidence_required"),
             )
 
 
@@ -2120,15 +2016,6 @@ def _calibration_review(
         baseline_prompt_revision=baseline_prompt_revision,
         candidate_prompt_revision=candidate_prompt_revision,
     )
-    if automated_quality_enabled(
-        session=session,
-        tenant_id=run.tenant_id,
-        grader_revision=run.grader_revision,
-        rubric_revision=run.rubric_revision,
-        baseline_prompt_revision=baseline_prompt_revision,
-        candidate_prompt_revision=candidate_prompt_revision,
-    ):
-        return False, None
     observed = calibration.held_out_agreement if calibration is not None else None
     if isinstance(observed, bool) or not isinstance(observed, (int, float)):
         observed = None

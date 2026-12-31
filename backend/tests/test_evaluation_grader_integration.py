@@ -52,7 +52,6 @@ def engine(settings):
 def gateway_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LLM_GATEWAY_URL", "https://gateway.internal")
     monkeypatch.setenv("LLM_GATEWAY_API_KEY", "test-gateway-key")
-    monkeypatch.delenv("EVAL_GRADER_MAX_CALLS_PER_RUN", raising=False)
 
 
 def _model_case(case_id: str = "case-1") -> dict:
@@ -104,7 +103,7 @@ def _mock_gateway(monkeypatch: pytest.MonkeyPatch, handler) -> None:
     def grade_with_transport(**kwargs):
         return real_grade_pair(**kwargs, transport=transport)
 
-    monkeypatch.setattr(service, "grade_pair", grade_with_transport)
+    monkeypatch.setattr(service, "grade_pair", grade_with_transport, raising=False)
 
 
 def _successful_handler(request: httpx.Request) -> httpx.Response:
@@ -182,61 +181,7 @@ def test_payload_approval_contract_is_explicit() -> None:
             ArmPin.model_validate({**base, "payload_approval": approval})
 
 
-def test_blinded_model_scores_append_alongside_deterministic_scores(engine, monkeypatch):
-    tenant_id = f"model-success-{uuid4().hex}"
-    outputs = _model_outputs("case-1")
-    request = _seed(engine, tenant_id, [_model_case()], outputs)
-    run_id = _create(engine, tenant_id, request)
-    _add_calibration(engine, tenant_id)
-    calls = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls.append(json.loads(request.content))
-        return _successful_handler(request)
-
-    _mock_gateway(monkeypatch, handler)
-    monkeypatch.setattr(
-        service,
-        "get_engine",
-        lambda: (_ for _ in ()).throw(AssertionError("explicit engine was not used")),
-    )
-    try:
-        result = execute_run(tenant_id, run_id, engine=engine)
-        assert result["decision"] == "allowed"
-        assert result["pass_rate"] == {"baseline": 1.0, "candidate": 1.0}
-        assert result["pre_adjudication_pass_rate"] == result["pass_rate"]
-        assert result["post_adjudication_pass_rate"] == result["pass_rate"]
-        assert result["deterministic_pass_rate"] == {"baseline": 1.0, "candidate": 1.0}
-        assert result["model_pass_rate"] == {"baseline": 1.0, "candidate": 1.0}
-        assert result["model_needs_review"] == {"baseline": 0, "candidate": 0}
-        assert len(calls) == 1
-        assert calls[0]["run_id"] == run_id
-        assert calls[0]["case_id"] == "case-1"
-        assert calls[0]["rubric_revision"] == 3
-        with Session(engine) as session:
-            scores = session.query(Score).filter_by(tenant_id=tenant_id).all()
-            assert len(scores) == 4
-            deterministic = [score for score in scores if score.check_kind == "deterministic"]
-            model = [score for score in scores if score.check_kind == "model"]
-            assert len(deterministic) == len(model) == 2
-            assert all(score.value == 0.0 for score in deterministic)
-            assert all(score.value == 1.0 for score in model)
-            call_ids = {score.evidence["grader_call_id"] for score in model}
-            assert len(call_ids) == 1
-            assert all(score.evidence["attempted"] is True for score in model)
-            assert all(score.evidence["status"] == "complete" for score in model)
-            assert all(score.evidence["span_ids"] for score in model)
-            detail = get_evaluation_detail(session, tenant_id, run_id)
-            assert detail["cases"][0]["outcome"] == "tie"
-            assert detail["cases"][0]["baseline"]["model_status"] == "complete"
-            assert session.query(Decision).filter_by(tenant_id=tenant_id).count() == 1
-            assert "baseline answer" not in repr(detail)
-            assert "candidate answer" not in repr(detail)
-    finally:
-        _cleanup(engine, tenant_id)
-
-
-def test_missing_and_degraded_calibration_kill_switch_has_zero_gateway_calls(engine, monkeypatch):
+def test_missing_and_degraded_calibration_reports_are_disabled_with_zero_gateway_calls(engine, monkeypatch):
     for scenario in ("missing", "degraded"):
         tenant_id = f"calibration-{scenario}-{uuid4().hex}"
         request = _seed(
@@ -269,7 +214,7 @@ def test_missing_and_degraded_calibration_kill_switch_has_zero_gateway_calls(eng
                 assert all(score.evidence["attempted"] is False for score in model)
                 assert {
                     score.evidence["reason"] for score in model
-                } == {f"calibration_{'required' if scenario == 'missing' else 'degraded'}"}
+                } == {"calibration_evidence_required"}
                 if scenario == "missing":
                     session.add(
                         Review(
@@ -293,7 +238,7 @@ def test_missing_and_degraded_calibration_kill_switch_has_zero_gateway_calls(eng
             _cleanup(engine, tenant_id)
 
 
-def test_frozen_arm_prompt_revisions_are_passed_to_calibration_checks(
+def test_frozen_arm_prompt_revisions_are_used_for_historical_report_lookup(
     engine, monkeypatch
 ) -> None:
     tenant_id = f"calibration-prompts-{uuid4().hex}"
@@ -306,12 +251,11 @@ def test_frozen_arm_prompt_revisions_are_passed_to_calibration_checks(
     run_id = _create(engine, tenant_id, request)
     calibration_calls = []
 
-    def disabled_calibration(**kwargs):
+    def historical_lookup(*args, **kwargs):
         calibration_calls.append(kwargs)
-        return False
+        return None
 
-    monkeypatch.setattr(service, "automated_quality_enabled", disabled_calibration)
-    monkeypatch.setattr(service, "latest_calibration", lambda *args, **kwargs: None)
+    monkeypatch.setattr(service, "latest_calibration", historical_lookup)
     try:
         result = execute_run(tenant_id, run_id, engine=engine)
         assert result["decision"] == "needs_review"
@@ -339,7 +283,7 @@ def test_deterministic_only_ignores_calibration_and_gateway_configuration(engine
     def forbidden_grade(**kwargs):
         raise AssertionError("deterministic-only run called the grader")
 
-    monkeypatch.setattr(service, "grade_pair", forbidden_grade)
+    monkeypatch.setattr(service, "grade_pair", forbidden_grade, raising=False)
     try:
         result = execute_run(tenant_id, run_id, engine=engine)
         assert result["decision"] == "allowed"
@@ -349,43 +293,7 @@ def test_deterministic_only_ignores_calibration_and_gateway_configuration(engine
         _cleanup(engine, tenant_id)
 
 
-def test_grader_outage_and_missing_evidence_need_review(engine, monkeypatch):
-    for scenario in ("outage", "missing_evidence"):
-        tenant_id = f"grader-{scenario}-{uuid4().hex}"
-        request = _seed(engine, tenant_id, [_model_case()], _model_outputs("case-1"))
-        run_id = _create(engine, tenant_id, request)
-        _add_calibration(engine, tenant_id)
-        calls = []
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            calls.append(request)
-            if scenario == "outage":
-                raise httpx.ConnectError("provider unavailable")
-            payload = json.loads(request.content)
-            return httpx.Response(
-                200,
-                json={"scores": {label: {"value": 1} for label in payload["outputs"]}},
-            )
-
-        _mock_gateway(monkeypatch, handler)
-        try:
-            result = execute_run(tenant_id, run_id, engine=engine)
-            assert result["decision"] == "needs_review"
-            assert len(calls) == 1
-            with Session(engine) as session:
-                model = _model_scores(session, tenant_id)
-                assert len(model) == 2
-                assert len({score.evidence["grader_call_id"] for score in model}) == 1
-                assert all(score.evidence["attempted"] is True for score in model)
-                assert all(score.evidence["status"] == "needs_review" for score in model)
-                assert {score.evidence["reason"] for score in model} == {
-                    "provider_error" if scenario == "outage" else "missing_evidence"
-                }
-        finally:
-            _cleanup(engine, tenant_id)
-
-
-def test_critical_deterministic_block_wins_when_grader_is_down(engine, monkeypatch):
+def test_critical_deterministic_block_wins_when_model_grading_is_disabled(engine, monkeypatch):
     tenant_id = f"critical-grader-down-{uuid4().hex}"
     case = _model_case()
     outputs = _model_outputs("case-1")
@@ -398,19 +306,20 @@ def test_critical_deterministic_block_wins_when_grader_is_down(engine, monkeypat
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
-        raise httpx.ConnectError("provider unavailable")
+        return _successful_handler(request)
 
     _mock_gateway(monkeypatch, handler)
     try:
         result = execute_run(tenant_id, run_id, engine=engine)
         assert result["decision"] == "blocked"
-        assert len(calls) == 1
+        assert not calls
         assert any(rule["rule"] == "forbidden_citation" for rule in result["failed_rules"])
         with Session(engine) as session:
-            assert all(
-                score.evidence["status"] == "needs_review"
-                for score in _model_scores(session, tenant_id)
-            )
+            model = _model_scores(session, tenant_id)
+            assert all(score.evidence["status"] == "needs_review" for score in model)
+            assert {
+                score.evidence["reason"] for score in model
+            } == {"calibration_evidence_required"}
     finally:
         _cleanup(engine, tenant_id)
 
@@ -460,7 +369,7 @@ def test_unapproved_http_output_is_neither_persisted_nor_graded(engine, monkeypa
         _cleanup(engine, tenant_id)
 
 
-def test_approved_http_output_is_governed_sanitized_and_recoverable(engine, monkeypatch):
+def test_approved_http_output_is_governed_sanitized_and_recoverable_without_grading(engine, monkeypatch):
     tenant_id = f"http-approved-{uuid4().hex}"
     outputs = _model_outputs("case-1")
     for arm in ("baseline", "candidate"):
@@ -499,9 +408,9 @@ def test_approved_http_output_is_governed_sanitized_and_recoverable(engine, monk
         assert not gateway_payloads
         monkeypatch.setattr(service, "_grade_model_pairs", real_grade_model_pairs)
         result = execute_run(tenant_id, run_id, engine=engine)
-        assert result["decision"] == "allowed"
+        assert result["decision"] == "needs_review"
         assert len(adapter_calls) == 2
-        assert len(gateway_payloads) == 1
+        assert not gateway_payloads
         with Session(engine) as session:
             executions = session.query(CaseExecution).filter_by(tenant_id=tenant_id).all()
             assert len(executions) == 2
@@ -519,6 +428,11 @@ def test_approved_http_output_is_governed_sanitized_and_recoverable(engine, monk
                 assert "payload_approved" not in stored_output
                 assert "api_key" not in stored_output["output"]
             assert session.query(Score).filter_by(tenant_id=tenant_id).count() == 4
+            model = _model_scores(session, tenant_id)
+            assert all(score.evidence["attempted"] is False for score in model)
+            assert {
+                score.evidence["reason"] for score in model
+            } == {"calibration_evidence_required"}
             detail = get_evaluation_detail(session, tenant_id, run_id)
             persisted = repr(
                 [(row.output, row.citations, row.tool_calls, row.spans) for row in executions]
@@ -530,7 +444,7 @@ def test_approved_http_output_is_governed_sanitized_and_recoverable(engine, monk
                 assert secret not in json.dumps(gateway_payloads)
         execute_run(tenant_id, run_id, engine=engine)
         assert len(adapter_calls) == 2
-        assert len(gateway_payloads) == 1
+        assert not gateway_payloads
         with Session(engine) as session:
             assert session.query(Score).filter_by(tenant_id=tenant_id).count() == 4
             assert session.query(Decision).filter_by(tenant_id=tenant_id).count() == 1
@@ -587,7 +501,7 @@ def test_approved_http_trajectory_keeps_safe_span_and_public_approval(engine, mo
         _cleanup(engine, tenant_id)
 
 
-def test_fixture_recovery_uses_refs_without_second_adapter_call_and_explicit_engine(engine, monkeypatch):
+def test_fixture_recovery_uses_refs_without_second_adapter_or_gateway_call(engine, monkeypatch):
     tenant_id = f"fixture-model-recovery-{uuid4().hex}"
     request = _seed(engine, tenant_id, [_model_case()], _model_outputs("case-1"))
     run_id = _create(engine, tenant_id, request)
@@ -625,52 +539,69 @@ def test_fixture_recovery_uses_refs_without_second_adapter_call_and_explicit_eng
         monkeypatch.setattr(service, "_grade_model_pairs", real_grade_model_pairs)
         assert service.resume_incomplete_runs(engine=engine) == [run_id]
         assert len(adapter_calls) == 2
-        assert len(gateway_calls) == 1
+        assert not gateway_calls
         with Session(engine) as session:
             assert session.query(CaseExecution).filter_by(tenant_id=tenant_id).count() == 2
             assert session.query(Score).filter_by(tenant_id=tenant_id).count() == 4
             assert session.query(Decision).filter_by(tenant_id=tenant_id).count() == 1
+            assert {
+                score.evidence["reason"] for score in _model_scores(session, tenant_id)
+            } == {"calibration_evidence_required"}
+            assert get_evaluation_detail(session, tenant_id, run_id)["decision"] == "needs_review"
         assert service.resume_incomplete_runs(engine=engine) == []
         assert len(adapter_calls) == 2
-        assert len(gateway_calls) == 1
+        assert not gateway_calls
     finally:
         _cleanup(engine, tenant_id)
 
 
-def test_spend_cap_counts_one_failed_pair_call_once(engine, monkeypatch):
-    tenant_id = f"grader-cap-{uuid4().hex}"
-    case_ids = ("case-1", "case-2")
+def test_high_agreement_historical_calibration_disables_normal_model_gateway(
+    engine, monkeypatch
+) -> None:
+    tenant_id = f"calibration-high-disabled-{uuid4().hex}"
     request = _seed(
         engine,
         tenant_id,
-        [_model_case(case_id) for case_id in case_ids],
-        _model_outputs(*case_ids),
+        [_model_case()],
+        _model_outputs("case-1"),
     )
     run_id = _create(engine, tenant_id, request)
-    _add_calibration(engine, tenant_id)
-    monkeypatch.setenv("EVAL_GRADER_MAX_CALLS_PER_RUN", "1")
+    _add_calibration(engine, tenant_id, 0.99)
     calls = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
-        raise httpx.ConnectError("provider unavailable")
+        return _successful_handler(request)
 
     _mock_gateway(monkeypatch, handler)
     try:
         result = execute_run(tenant_id, run_id, engine=engine)
+
         assert result["decision"] == "needs_review"
-        assert result["pass_rate"] == {"baseline": 0.0, "candidate": 0.0}
-        assert len(calls) == 1
+        assert result["model_needs_review"] == {"baseline": 1, "candidate": 1}
+        assert not calls
+        rule = next(
+            rule for rule in result["failed_rules"] if rule["rule"] == "grader_calibration"
+        )
+        assert rule["observed"] == 0.99
         with Session(engine) as session:
-            model = _model_scores(session, tenant_id)
-            assert len(model) == 4
-            attempted = [score for score in model if score.evidence["attempted"] is True]
-            capped = [score for score in model if score.evidence["attempted"] is False]
-            assert len(attempted) == len(capped) == 2
-            assert len({score.evidence["grader_call_id"] for score in attempted}) == 1
-            assert {score.evidence["reason"] for score in attempted} == {"provider_error"}
-            assert {score.evidence["reason"] for score in capped} == {"grader_spend_cap"}
-            assert all("grader_call_id" not in score.evidence for score in capped)
-            assert session.query(Score).filter_by(tenant_id=tenant_id).count() == 8
+            scores = session.query(Score).filter_by(tenant_id=tenant_id).all()
+            deterministic = [
+                score for score in scores if score.check_kind == "deterministic"
+            ]
+            model = [score for score in scores if score.check_kind == "model"]
+            assert len(deterministic) == 2
+            assert len(model) == 2
+            assert all(score.value == 0.0 for score in model)
+            assert all(score.evidence["status"] == "needs_review" for score in model)
+            assert all(score.evidence["attempted"] is False for score in model)
+            assert {
+                score.evidence["reason"] for score in model
+            } == {"calibration_evidence_required"}
+            assert all("grader_call_id" not in score.evidence for score in model)
+            detail = get_evaluation_detail(session, tenant_id, run_id)
+            assert detail["cases"][0]["outcome"] == "needs_review"
+            assert "baseline answer" not in repr(detail)
+            assert "candidate answer" not in repr(detail)
     finally:
         _cleanup(engine, tenant_id)
