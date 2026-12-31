@@ -12,6 +12,7 @@
   --positive: #236747;
   --positive-soft: #e8f4ed;
   --critical: #983b3b;
+  --critical-dark: #722f2f;
   --critical-soft: #fbecec;
   --warning: #805500;
   --warning-soft: #fff3d6;
@@ -409,6 +410,16 @@ code {
 .button-secondary:hover {
   background: var(--accent-soft);
   border-color: var(--accent);
+}
+
+.button-danger {
+  background: var(--critical);
+  border-color: var(--critical);
+  color: #ffffff;
+}
+
+.button-danger:hover {
+  background: var(--critical-dark);
 }
 
 .button-quiet {

@@ -13,7 +13,7 @@ export function LoginForm() {
   );
 
   return (
-    <form className="form-stack" action={formAction}>
+    <form className="form-stack" action={formAction} aria-busy={pending}>
       <div className="field">
         <label htmlFor="api-key">Backend API key</label>
         <input

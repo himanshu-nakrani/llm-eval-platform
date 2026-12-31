@@ -69,7 +69,7 @@ export function PurgeRetentionForm() {
             <small id="retention-trace-ids-help">Up to 100 trace IDs, one per line or comma-separated.</small>
           </div>
         </div>
-        <button className="button button-primary" type="submit" disabled={pending}>
+        <button className="button button-danger" type="submit" disabled={pending}>
           {pending ? "Purging retention evidence…" : "Purge retention evidence"}
         </button>
         <ActionFeedback state={state} />

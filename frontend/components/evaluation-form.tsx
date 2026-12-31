@@ -113,7 +113,7 @@ export function EvaluationForm({ datasets }: { datasets: Dataset[] }) {
       <p className="muted">
         Both arms execute the same dataset revision. Every model, prompt, provider, adapter, grader, and gate pin is recorded before queueing.
       </p>
-      <form action={formAction} className="form-stack">
+      <form action={formAction} className="form-stack" aria-busy={pending}>
         <fieldset className="form-section">
           <legend>Dataset and grading pins</legend>
           <div className="form-grid two-columns">

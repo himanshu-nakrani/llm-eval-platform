@@ -23,7 +23,7 @@ export function CreateDatasetForm() {
     <section className="panel form-panel" aria-labelledby="create-dataset-title">
       <h2 id="create-dataset-title">Create a dataset</h2>
       <p className="muted">The first revision is created by submitting its cases.</p>
-      <form action={formAction} className="form-stack">
+      <form action={formAction} className="form-stack" aria-busy={pending}>
         <div className="field">
           <label htmlFor="dataset-id">Dataset ID</label>
           <input id="dataset-id" name="id" required maxLength={128} autoComplete="off" />
@@ -50,7 +50,7 @@ export function FixtureForm() {
   return (
     <details className="panel form-panel">
       <summary>Create an approved, redacted fixture</summary>
-      <form action={formAction} className="form-stack section-space">
+      <form action={formAction} className="form-stack section-space" aria-busy={pending}>
         <div className="field">
           <label htmlFor="fixture-content">Fixture content (JSON object)</label>
           <textarea
@@ -222,7 +222,7 @@ export function RevisionEditor({
         </p>
       ) : null}
 
-      <form action={formAction} className="form-stack">
+      <form action={formAction} className="form-stack" aria-busy={pending}>
         <input type="hidden" name="dataset_id" value={datasetId} />
         <input type="hidden" name="case_count" value={drafts.length} />
         {drafts.map((draft, index) => {

@@ -31,7 +31,7 @@ export function ReviewForm({
       <p className="muted">
         A reason is required. Reviewer identity is resolved by the API; the automated score remains unchanged.
       </p>
-      <form action={formAction} className="form-stack">
+      <form action={formAction} className="form-stack" aria-busy={pending}>
         <div className="form-grid two-columns">
           <div className="field">
             <label htmlFor="review-run">Run ID</label>
@@ -69,7 +69,8 @@ export function ReviewForm({
         </div>
         <div className="field">
           <label htmlFor="adjudicated-value">Adjudicated value</label>
-          <select id="adjudicated-value" name="adjudicated_value" defaultValue="pass" required>
+          <select id="adjudicated-value" name="adjudicated_value" defaultValue="" required>
+            <option value="" disabled>Select a decision</option>
             <option value="pass">Pass</option>
             <option value="fail">Fail</option>
           </select>
@@ -85,7 +86,7 @@ export function ReviewForm({
             maxLength={5000}
             aria-describedby="review-reason-help"
           />
-          <small id="review-reason-help">Explain the evidence and why the automated outcome should be overridden.</small>
+          <small id="review-reason-help">Explain the evidence and whether the automated outcome should be upheld or overridden.</small>
         </div>
         <button className="button button-primary" type="submit" disabled={pending}>
           {pending ? "Appending review…" : "Append adjudication"}
