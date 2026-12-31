@@ -100,20 +100,19 @@ export function EmptyState({
 }
 
 export function ActionFeedback({ state }: { state: ActionState }) {
-  if (state.status === "idle") {
-    return null;
-  }
-  return (
-    <div
-      className={`notice action-feedback ${state.status === "success" ? "notice-success" : "notice-error"}`}
-      role={state.status === "error" ? "alert" : "status"}
-      aria-live="polite"
-    >
+  const feedback = state.status === "idle" ? null : (
+    <div className={`notice action-feedback ${state.status === "success" ? "notice-success" : "notice-error"}`}>
       <p>{state.message}</p>
       {state.correlationId ? (
         <p>Correlation ID: <code>{state.correlationId}</code></p>
       ) : null}
       {state.href ? <Link className="text-link" href={state.href}>Open the saved record</Link> : null}
+    </div>
+  );
+  return (
+    <div className="action-feedback-regions">
+      <div aria-live="polite" aria-atomic="true">{state.status === "success" ? feedback : null}</div>
+      <div aria-live="assertive" aria-atomic="true">{state.status === "error" ? feedback : null}</div>
     </div>
   );
 }
@@ -125,7 +124,7 @@ export function JsonBlock({ value, label }: { value: unknown; label?: string }) 
   return (
     <div className="json-block">
       {label ? <h3>{label}</h3> : null}
-      <pre tabIndex={0}>{JSON.stringify(value, null, 2)}</pre>
+      <pre tabIndex={0} role="region" aria-label={label ?? "JSON evidence"}>{JSON.stringify(value, null, 2)}</pre>
     </div>
   );
 }

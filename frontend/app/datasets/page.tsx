@@ -21,7 +21,7 @@ export default async function DatasetsPage() {
             {datasets.length === 0 ? (
               <EmptyState title="No datasets reported">Create a dataset, then append its first approved and redacted case revision.</EmptyState>
             ) : (
-              <div className="table-scroll" tabIndex={0} aria-label="Scrollable dataset list">
+              <div className="table-scroll" role="region" tabIndex={0} aria-label="Scrollable dataset list">
                 <table>
                   <thead><tr><th scope="col">Dataset</th><th scope="col">Name</th><th scope="col">Current revision</th><th scope="col">Created</th></tr></thead>
                   <tbody>

@@ -31,7 +31,7 @@ export function TraceWaterfall({ spans }: { spans: Span[] }) {
           {attachmentIssues} span{attachmentIssues === 1 ? "" : "s"} could not be attached to a parent. Missing or cyclic links are shown as roots rather than hidden.
         </p>
       ) : null}
-      <div className="waterfall-scroll" tabIndex={0} aria-label="Scrollable span timing waterfall">
+      <div className="waterfall-scroll" role="region" tabIndex={0} aria-label="Scrollable span timing waterfall">
         <div className="waterfall-header" aria-hidden="true">
           <span>Span</span><span>Timing</span><span>Observed window</span>
         </div>

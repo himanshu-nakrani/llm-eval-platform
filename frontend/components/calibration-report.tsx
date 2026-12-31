@@ -61,7 +61,7 @@ export function ConfusionMatrix({
 }) {
   const rows = confusionMatrixRows(matrix);
   return (
-    <div className="table-scroll" tabIndex={0} aria-label="Scrollable calibration confusion matrix">
+    <div className="table-scroll" role="region" tabIndex={0} aria-label="Scrollable calibration confusion matrix">
       <table className="metric-table">
         <caption>Rows are expected outcomes; columns are grader predictions.</caption>
         <thead>
@@ -156,7 +156,7 @@ export function CalibrationReport({ calibration }: { calibration: Calibration })
         <div className="section-heading">
           <div><h2 id="category-agreement-title">Per-category agreement</h2><p className="muted">Agreement counts and denominators are reported separately for every category.</p></div>
         </div>
-        <div className="table-scroll" tabIndex={0} aria-label="Scrollable per-category calibration metrics">
+        <div className="table-scroll" role="region" tabIndex={0} aria-label="Scrollable per-category calibration metrics">
           <table className="metric-table">
             <thead><tr><th scope="col">Category</th><th scope="col">Agreement</th><th scope="col">Agreements</th><th scope="col">Count</th></tr></thead>
             <tbody>

@@ -48,7 +48,7 @@ export function CaseResults({ detail }: { detail: EvaluationDetail }) {
       <div className="section-heading">
         <div><p className="eyebrow">Matched evidence</p><h2 id="paired-cases-title">Paired per-case results</h2><p className="muted">Wins and losses compare candidate with baseline on the same case; equal outcomes are ties.</p></div>
       </div>
-      <div className="table-scroll" tabIndex={0} aria-label="Scrollable paired case results">
+      <div className="table-scroll" role="region" tabIndex={0} aria-label="Scrollable paired case results">
         <table className="case-result-table">
           <thead><tr><th scope="col">Case</th><th scope="col">Baseline</th><th scope="col">Candidate</th><th scope="col">Paired outcome</th><th scope="col">Scores and adjudication</th></tr></thead>
           <tbody>

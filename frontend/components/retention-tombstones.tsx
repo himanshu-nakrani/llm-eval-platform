@@ -9,7 +9,7 @@ export function RetentionTombstoneTable({
   tombstones: RetentionTombstone[];
 }) {
   return (
-    <div className="table-scroll" tabIndex={0} aria-label="Scrollable retention tombstones">
+    <div className="table-scroll" role="region" tabIndex={0} aria-label="Scrollable retention tombstones">
       <table>
         <caption>Content-free audit metadata only; no fixture content or trace payloads are included.</caption>
         <thead>

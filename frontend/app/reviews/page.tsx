@@ -149,7 +149,7 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Sear
         ) : reviews.length === 0 ? (
           <EmptyState title="No adjudications reported">The API returned no reviews. New reasons will appear here after they are appended.</EmptyState>
         ) : (
-          <div className="table-scroll" tabIndex={0} aria-label="Scrollable adjudication history">
+          <div className="table-scroll" role="region" tabIndex={0} aria-label="Scrollable adjudication history">
             <table>
               <thead><tr><th scope="col">Review</th><th scope="col">Run and case</th><th scope="col">Value</th><th scope="col">Reviewer</th><th scope="col">Reason</th><th scope="col">Created</th></tr></thead>
               <tbody>

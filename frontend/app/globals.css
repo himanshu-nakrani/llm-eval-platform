@@ -286,6 +286,11 @@ code {
   min-width: 0;
 }
 
+.page-header h1,
+.page-description {
+  overflow-wrap: anywhere;
+}
+
 .page-description {
   max-width: 75ch;
   margin-bottom: 0;

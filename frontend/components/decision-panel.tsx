@@ -86,7 +86,7 @@ export function DecisionPanel({
       </div>
 
       <p className="muted">Pass-rate denominators include all submitted cases, not only completed or passing cases.</p>
-      <div className="table-scroll" tabIndex={0} aria-label="Scrollable decision metrics">
+      <div className="table-scroll" role="region" tabIndex={0} aria-label="Scrollable decision metrics">
         <table className="metric-table">
           <thead><tr><th scope="col">Measure</th><th scope="col">Baseline</th><th scope="col">Candidate</th></tr></thead>
           <tbody>
@@ -122,7 +122,7 @@ export function DecisionPanel({
         {decision.failed_rules.length === 0 ? (
           <p className="muted">No failed rules were returned for this run state. This does not complete pending evidence.</p>
         ) : (
-          <div className="table-scroll" tabIndex={0} aria-label="Scrollable failed release rules">
+          <div className="table-scroll" role="region" tabIndex={0} aria-label="Scrollable failed release rules">
             <table>
               <thead><tr><th scope="col">Rule</th><th scope="col">Observed</th><th scope="col">Threshold</th><th scope="col">Denominator</th><th scope="col">Slice</th><th scope="col">Example cases</th></tr></thead>
               <tbody>

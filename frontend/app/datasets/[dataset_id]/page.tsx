@@ -70,7 +70,7 @@ export default async function DatasetDetailPage({
           {revisions.length === 0 ? (
             <EmptyState title="No revisions reported">Use the editor below to submit the first case manifest.</EmptyState>
           ) : (
-            <div className="table-scroll" tabIndex={0} aria-label="Scrollable dataset revisions">
+            <div className="table-scroll" role="region" tabIndex={0} aria-label="Scrollable dataset revisions">
               <table>
                 <thead><tr><th scope="col">Revision</th><th scope="col">Manifest hash</th><th scope="col">Cases</th><th scope="col">Created by</th><th scope="col">Created</th></tr></thead>
                 <tbody>

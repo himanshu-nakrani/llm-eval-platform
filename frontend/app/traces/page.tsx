@@ -17,7 +17,7 @@ export default async function TracesPage() {
         {traces.length === 0 ? (
           <EmptyState title="No traces reported">The API returned no traces for this tenant. Ingest evidence before reviewing a request path.</EmptyState>
         ) : (
-          <div className="table-scroll" tabIndex={0} aria-label="Scrollable trace list">
+          <div className="table-scroll" role="region" tabIndex={0} aria-label="Scrollable trace list">
             <table>
               <thead><tr><th scope="col">Trace</th><th scope="col">State</th><th scope="col">First seen</th><th scope="col">Spans</th><th scope="col">App revision</th><th scope="col">Content governance</th></tr></thead>
               <tbody>
